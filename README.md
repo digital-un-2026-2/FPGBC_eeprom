@@ -6,8 +6,6 @@ Implementación del controlador maestro **I²C** integrado al SoC LiteX y del dr
 
 ## 1. Índice de Documentación
 
-## 1. Índice de Documentación
-
 La documentación técnica del subsistema está dividida de forma modular en los siguientes documentos:
 
 * **[1. Especificaciones de la Memoria ST24C04, Conexiones Físicas y Estructura](01_especificaciones_y_estructura.md):** Documenta las características técnicas del chip ST24C04, las conexiones físicas con la FPGA (`GW2AR-LV18EQ144`), el esquemático eléctrico y el árbol de directorios del proyecto.
