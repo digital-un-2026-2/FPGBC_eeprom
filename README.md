@@ -6,15 +6,14 @@ Implementación del controlador maestro **I²C** integrado al SoC LiteX y del dr
 
 ## 1. Índice de Documentación
 
-* **[1. Arquitectura, Hardware RTL e Integración SoC](01_arquitectura_y_hardware.md):** Describe las conexiones físicas entre la FPGA y el chip ST24C04, el funcionamiento del protocolo I²C, el diseño de la máquina de estados del controlador maestro en Verilog, su integración en LiteX y el mapa de registros CSR en la dirección base `0x80450000`.
+## 1. Índice de Documentación
 
-* **[2. Driver de Software en C](02_driver_software.md):** Detalla la implementación de la librería `eeprom_scores` (`.c` y `.h`), el flujo de inicialización mediante el *Magic Byte* (`0xA7`), las primitivas de lectura/escritura por *polling*, la distribución de datos en memoria (`0x10`–`0x34`) y la referencia de funciones de la API pública.
+La documentación técnica del subsistema está dividida de forma modular en los siguientes documentos:
 
-* **[3. Aplicación de Prueba y Guía de Despliegue](03_guia_despliegue_y_app.md):** Explica el funcionamiento del programa interactivo por consola UART (`main.c`), el proceso de compilación y enlazado con `Makefile` y `linker.ld`, y el paso a paso para cargar tanto el bitstream como el firmware en la placa FPGA.
-
-* **[4. Pruebas de Verificación y Estructura del Módulo](04_verificacion_y_estructura.md):** Presenta la matriz de casos de prueba ejecutados en hardware (inicialización, registro y ordenamiento del Top 3, reseteo y retención de datos tras desconexión eléctrica) junto con el árbol de directorios completo del proyecto.
----
-
+* **[1. Especificaciones de la Memoria ST24C04, Conexiones Físicas y Estructura](01_especificaciones_y_estructura.md):** Documenta las características técnicas del chip ST24C04, las conexiones físicas con la FPGA (`GW2AR-LV18EQ144`), el esquemático eléctrico y el árbol de directorios del proyecto.
+* **[2. Arquitectura, Hardware RTL e Integración SoC](02_arquitectura_y_hardware.md):** Describe la arquitectura general del sistema, el diseño de la máquina de estados del controlador maestro I²C en Verilog, su integración en LiteX y el mapa de registros CSR en la dirección base `0x80450000`.
+* **[3. Driver de Software en C](03_driver_software.md):** Detalla la implementación de la librería `eeprom_scores` (`.c` y `.h`), el flujo de inicialización mediante el *Magic Byte* (`0xA7`), las primitivas de lectura/escritura por *polling*, la distribución de datos en memoria (`0x10`–`0x34`) y la referencia de funciones de la API pública.
+* **[4. Aplicación de Prueba y Guía de Despliegue](04_guia_despliegue_y_app.md):** Explica el funcionamiento del programa interactivo por consola UART (`main.c`), el proceso de compilación y enlazado con `Makefile` y `linker.ld`, y el paso a paso para cargar tanto el bitstream como el firmware en la placa FPGA.
 ## 2. Documentos de Referencia
 
 | Documento | Descripción | Enlace |
