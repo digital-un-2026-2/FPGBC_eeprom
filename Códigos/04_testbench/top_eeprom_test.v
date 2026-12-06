@@ -1,5 +1,5 @@
 module top_eeprom_test #(
-    parameter CLK_FREQ  = 27_000_000, // 27 MHz reloj principal de la FPGBC
+    parameter CLK_FREQ  = 40_000_000, // 27 MHz reloj principal de la FPGBC
     parameter BAUD_RATE = 57600
 )(
     input  wire clk,
@@ -76,7 +76,7 @@ module top_eeprom_test #(
 
     // Registros del transmisor UART
     reg        txd_reg     = 1'b1;
-    assign tTXD = txd_reg;
+    assign TXD = txd_reg;
 
     reg [7:0]  msg_buf [0:15];
     reg [3:0]  msg_len     = 0;
@@ -366,11 +366,17 @@ module top_eeprom_test #(
                         end
                     end
 
-                    // 16. FIN DE PRUEBA
+                    // 16. REPETIR REPORTE CADA 1 SEGUNDO PARA VERLO EN MINICOM SIN RESET
                     ST_DONE: begin
                         txd_reg <= 1'b1;
                         sda_out <= 1'b1;
                         scl_reg <= 1'b1;
+                        if (timer < CLK_FREQ - 1) begin
+                            timer <= timer + 1;
+                        end else begin
+                            timer <= 0;
+                            state <= ST_BOOT_DELAY;
+                        end
                     end
 
                     default: state <= ST_BOOT_DELAY;
