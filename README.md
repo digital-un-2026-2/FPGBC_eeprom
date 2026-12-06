@@ -11,7 +11,7 @@ La documentación técnica del subsistema está dividida de forma modular en los
 * **[1. Especificaciones de la Memoria ST24C04, Conexiones Físicas y Estructura](01_especificaciones_y_estructura.md):** Documenta las características técnicas del chip ST24C04, las conexiones físicas con la FPGA (`GW2AR-LV18EQ144`), el esquemático eléctrico y el árbol de directorios del proyecto.
 * **[2. Arquitectura, Hardware RTL e Integración SoC](02_arquitectura_y_hardware.md):** Describe la arquitectura general del sistema, el diseño de la máquina de estados del controlador maestro I²C en Verilog, su integración en LiteX y el mapa de registros CSR en la dirección base `0x80450000`.
 * **[3. Driver de Software en C](03_driver_software.md):** Detalla la implementación de la librería `eeprom_scores` (`.c` y `.h`), el flujo de inicialización mediante el *Magic Byte* (`0xA7`), las primitivas de lectura/escritura por *polling*, la distribución de datos en memoria (`0x10`–`0x34`) y la referencia de funciones de la API pública.
-* **[4. Funcionamientoc- bitstream y firmware](04_guia_despliegue_y_aplicación.md):** Explica el funcionamiento del programa interactivo por consola UART (`main.c`), el proceso de compilación y enlazado con `Makefile` y `linker.ld`, y el paso a paso para cargar tanto el bitstream como el firmware en la placa FPGA.
+* **[4. Carga del Bitstream y firmware](04_Carga del Bitstream y firmware.md):** Explica el funcionamiento del programa interactivo por consola UART (`main.c`), el proceso de compilación y enlazado con `Makefile` y `linker.ld`, y el paso a paso para cargar tanto el bitstream como el firmware en la placa FPGA.
 ## 2. Documentos de Referencia
 
 | Documento | Descripción | Enlace |
