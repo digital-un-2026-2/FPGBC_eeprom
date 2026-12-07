@@ -9,9 +9,11 @@ Implementación del controlador maestro **I²C** integrado al SoC LiteX y del dr
 La documentación técnica del subsistema está dividida de forma modular en los siguientes documentos:
 
 * **[1. Especificaciones de la Memoria ST24C04, Conexiones Físicas y Estructura](01_especificaciones_y_estructura.md):** Documenta las características técnicas del chip ST24C04, las conexiones físicas con la FPGA (`GW2AR-LV18EQ144`), el esquemático eléctrico y el árbol de directorios del proyecto.
-* **[2. Arquitectura, Hardware RTL e Integración SoC](02_arquitectura_y_hardware.md):** Describe la arquitectura general del sistema, el diseño de la máquina de estados del controlador maestro I²C en Verilog, su integración en LiteX y el mapa de registros CSR en la dirección base `0x80450000`.
-* **[3. Driver de Software en C](03_driver_software.md):** Detalla la implementación de la librería `eeprom_scores` (`.c` y `.h`), el flujo de inicialización mediante el *Magic Byte* (`0xA7`), las primitivas de lectura/escritura por *polling*, la distribución de datos en memoria (`0x10`–`0x34`) y la referencia de funciones de la API pública.
-* **[4. Carga del Bitstream y firmware](04_Carga del Bitstream y firmware.md):** Explica el funcionamiento del programa interactivo por consola UART (`main.c`), el proceso de compilación y enlazado con `Makefile` y `linker.ld`, y el paso a paso para cargar tanto el bitstream como el firmware en la placa FPGA.
+* **[2. Hardware RTL en Verilog](02_hardware_rtl_verilog.md):** Describe el diseño interno del controlador maestro I²C (`perip_i2c.v`), el funcionamiento de su máquina de estados finitos (FSM), la generación de las señales `SCL`/`SDA` y el mapa de registros CSR en la dirección base `0x80450000`.
+* **[3. Integración en el SoC LiteX](03_integracion_soc_litex.md):** Detalla el wrapper en Migen/LiteX (`i2c_litex.py`), la asignación de pines físicos de la FPGA (`FPGBC_unal_platform.py`) y la instanciación del periférico dentro del bus del procesador `FemtoRV32` (`FPGBC_unal_target.py`).
+* **[4. Driver de Software y Aplicación en C](04_driver_y_aplicacion_c.md):** Explica la librería `eeprom_scores` (`.c` y `.h`), el flujo de inicialización mediante el *Magic Byte* (`0xA7`), las primitivas de lectura/escritura por *polling*, la distribución de datos en memoria (`0x10`–`0x37`), la referencia de la API pública y la lógica del menú interactivo en `main.c`.
+* **[5. Compilación, Despliegue y Pruebas Experimentales](05_compilacion_despliegue_y_pruebas.md):** Documenta el proceso de compilación y enlazado (`Makefile` y `linker.ld`), los comandos paso a paso para generar y cargar el *bitstream* y el *firmware* en la FPGA, y las evidencias de validación en consola UART (registro de 7 caracteres, ordenamiento Top 3 y persistencia no volátil).
+
 ## 2. Documentos de Referencia
 
 | Documento | Descripción | Enlace |
