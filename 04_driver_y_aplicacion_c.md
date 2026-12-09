@@ -394,15 +394,31 @@ Opciones: [n] Nuevo puntaje  [x] Resetear  [r] Leer EEPROM:
 
 ```mermaid
 flowchart TD
-    S([Arranque]) --> I["uart_init()<br/>scores_init()"]
-    I --> M["mostrar_tabla()"]
-    M --> K{"getchar()"}
+    S([Arranque]) --> IRQ{"¿CONFIG_CPU_HAS_INTERRUPT?"}
+    IRQ -- "Sí" --> IRQ1["irq_setmask(0)<br/>irq_setie(1)"]
+    IRQ -- "No" --> U
+    IRQ1 --> U["uart_init()"]
+    U --> SI["scores_init()<br/>lee Magic Byte en 0x10"]
+    SI --> MG{"¿Magic Byte == 0xA7?"}
+    MG -- "Sí" --> M
+    MG -- "No" --> RS["scores_reset():<br/>3 registros '---', 0<br/>escribe 0x11–0x34 y 0xA7 en 0x10"]
+    RS --> M
+
+    M["mostrar_tabla():<br/>scores_cargar_top()<br/>imprime Top 3 y el menú"] --> K{"getchar()<br/>y eco en pantalla"}
+
     K -- "r / R" --> M
-    K -- "n / N" --> N["registrar_manual():<br/>nombre (≤7) + puntaje<br/>→ scores_registrar()"]
-    N --> M
     K -- "x / X" --> X["scores_reset()"]
     X --> M
     K -- "otra tecla" --> K
+
+    K -- "n / N" --> RM["registrar_manual()"]
+    RM --> NOM["Pide nombre: máx. 7 caracteres<br/>minúsculas → mayúsculas<br/>retroceso permitido<br/>Enter si hay ≥ 1 carácter"]
+    NOM --> PTS["Pide puntaje: solo dígitos 0–9<br/>Enter termina"]
+    PTS --> SR["scores_registrar(nombre, puntaje)"]
+    SR --> CMP{"¿puntaje > algún<br/>puntaje del Top 3?"}
+    CMP -- "No" --> M
+    CMP -- "Sí" --> INS["Desplaza registros hacia abajo<br/>inserta el nuevo en su lugar<br/>guardar_tabla(): 36 bytes + 0xA7"]
+    INS --> M
 ```
 
 ### 4.4.4 Limitaciones conocidas
