@@ -1,0 +1,53 @@
+# 3. Integración en el SoC LiteX
+
+La integración del controlador para la EEPROM **ST24C04** dentro del sistema en chip (SoC) basado en el procesador RISC-V **FemtoRV32** (*variante intermissum*) se estructura en tres capas ubicadas en la carpeta `Códigos/02_litex_soc/`: un adaptador de bus en Migen/LiteX, la definición de restricciones físicas de la tarjeta y la instanciación dentro del mapa de memoria del procesador.
+
+---
+
+## 1. Wrapper en Migen/LiteX (`i2c_litex.py`)
+
+El módulo `I2CEEPROMController` actúa como puente traductor entre el bus estándar **Wishbone** de 32 bits del SoC LiteX y la interfaz nativa del módulo Verilog `peripheral_i2c` (ubicado en `Códigos/02_litex_soc/i2c/*.v`, cuyos archivos fuente se añaden automáticamente a la síntesis mediante `platform.add_source(vfile)`).
+
+### Conexión de puertos entre Verilog (`peripheral_i2c`) y el SoC
+
+La instanciación mediante `Instance("peripheral_i2c", ...)` conecta las señales de control, reloj, bus y pines físicos de la siguiente manera:
+
+| Puerto en Verilog (`peripheral_i2c`) | Dirección | Señal conectada en Migen / LiteX | Función |
+| :--- | :--- | :--- | :--- |
+| `CLK_FREQ` | Parámetro | `int(clk_freq)` (`40_000_000`) | Configura los divisores internos de tiempo del bus I2C (40 MHz). |
+| `clk` | Entrada (`i_`) | `ClockSignal("sys")` | Reloj principal del dominio del sistema. |
+| `rst` | Entrada (`i_`) | `ResetSignal("sys")` | Señal de reinicio síncrono del sistema. |
+| `d_in` | Entrada (`i_`) | `self.bus.dat_w` (32 bits) | Bus de datos de escritura proveniente de la CPU. |
+| `cs` | Entrada (`i_`) | `active` (`bus.cyc & bus.stb`) | *Chip Select*: habilita el periférico durante una transacción Wishbone válida. |
+| `addr` | Entrada (`i_`) | `byte_addr` (`{bus.adr[2:0], 2'b00}`) | Dirección alineada a palabra de 32 bits (offsets `0x00`, `0x04`, `0x08`, `0x0C`). |
+| `rd` | Entrada (`i_`) | `active & ~bus.we & ~bus.ack` | Pulso de lectura de un ciclo (evita lecturas duplicadas antes del *acknowledge*). |
+| `wr` | Entrada (`i_`) | `active & bus.we & ~bus.ack` | Pulso de escritura de un ciclo. |
+| `d_out` | Salida (`o_`) | `self.bus.dat_r` (32 bits) | Bus de datos de lectura devuelto hacia la CPU. |
+| `sda` / `scl` | Bidir. (`io_`) | `pads.sda` / `pads.scl` | Líneas físicas externas hacia el chip EEPROM ST24C04. |
+
+El protocolo Wishbone se completa generando `self.bus.ack` de forma síncrona mediante `active & ~self.bus.ack`, estableciendo transacciones de un ciclo de latencia.
+
+### Registros mapeados en memoria (Base `0x80450000`)
+
+En lugar de utilizar registros CSR generados automáticamente, este *wrapper* expone directamente los registros internos del bloque `peripheral_i2c` como un esclavo Wishbone mapeado en memoria a partir de la dirección base **`0x80450000`**.
+
+La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` desplaza 2 bits a la izquierda la dirección de palabra del bus (`adr[2:0]`) para alinearla a múltiplos de 4 bytes, exponiendo los **4 registros de 32 bits** utilizados por el firmware en C (`eeprom_scores.c`):
+
+* **`0x80450000` (Offset `0x00`):** Registro 0 — Control / Estado y parámetros de transacción (dirección interna de la EEPROM y comandos de inicio).
+* **`0x80450004` (Offset `0x04`):** Registro 1 — Dato de escritura hacia la EEPROM (*TX Data*).
+* **`0x80450008` (Offset `0x08`):** Registro 2 — Dato leído desde la EEPROM (*RX Data*).
+* **`0x8045000C` (Offset `0x0C`):** Registro 3 — Estado del bus / banderas de operación (*Busy* / *ACK* / *Done*).
+
+---
+
+## 2. Definición de pines en la plataforma (`FPGBC_unal_platform.py`)
+
+En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA **Gowin GW2AR-LV18EQ144PC8/I7**, dispositivo `GW2AR-18C`), la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC:
+
+```python
+# EEPROM I2C
+("eeprom_i2c", 0,
+    Subsignal("scl", Pins("24")),
+    Subsignal("sda", Pins("23")),
+    IOStandard("LVCMOS33")
+),
