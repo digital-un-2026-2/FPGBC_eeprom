@@ -90,7 +90,7 @@ La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` d
 
 ## 2. Definición de pines en la plataforma (`FPGBC_unal_platform.py`)
 
-En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA **Gowin GW2AR-LV18EQ144PC8/I7**), la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC:
+El archivo `FPGBC_unal_platform_2.py` es repsesentar el mapa físico de la placa FPGBC para LiteX, la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC y además define las restricciones:
 
 ```python
 # EEPROM I2C
