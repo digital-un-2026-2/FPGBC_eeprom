@@ -45,7 +45,13 @@ La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` d
 En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA **Gowin GW2AR-LV18EQ144PC8/I7**, dispositivo `GW2AR-18C`), la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC:
 
 ```python
-
+# EEPROM I2C
+("eeprom_i2c", 0,
+    Subsignal("scl", Pins("24")),
+    Subsignal("sda", Pins("23")),
+    IOStandard("LVCMOS33")
+),
+```
 
 ## 3. Instanciación en el SoC (`FPGBC_unal_target.py`)
 
