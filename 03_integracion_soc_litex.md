@@ -47,4 +47,33 @@ En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA *
 ```python
 
 
+## 3. Instanciación en el SoC (`FPGBC_unal_target.py`)
 
+La integración en el sistema principal ocurre dentro del constructor `__init__` de la clase **`BaseSoC(SoCCore)`** en `FPGBC_unal_target.py`, donde el procesador configurado por defecto es **`femtorv`** (variante **`intermissum`**) operando a una frecuencia de sistema `sys_clk_freq = 40e6` (40 MHz) generada por el PLL (`_CRG`).
+
+Inmediatamente después de inicializar el núcleo base (`SoCCore.__init__`), se ejecuta el bloque condicional controlado por el parámetro `with_eeprom_i2c` (habilitado por defecto salvo que se especifique `--no-eeprom-i2c` por línea de comandos):
+
+```python
+# EEPROM I2C (ST24C04) ---------------------------------------------------------------------
+if with_eeprom_i2c:
+    eeprom_pads = platform.request("eeprom_i2c")
+    self.eeprom_i2c = I2CEEPROMController(
+        platform = platform,
+        pads     = eeprom_pads,
+        clk_freq = int(sys_clk_freq)
+    )
+    self.bus.add_slave(
+        name   = "eeprom_i2c",
+        slave  = self.eeprom_i2c.bus,
+        region = SoCRegion(origin=0x80450000, size=0x00001000, mode="rw", cached=False)
+    )
+```
+
+La conexión al bus del procesador se realiza en tres pasos:
+
+- **Solicitud de pines (`platform.request("eeprom_i2c")`):** Extrae los pines físicos `23` (`sda`) y `24` (`scl`) definidos en la plataforma y los entrega como objeto `eeprom_pads`.
+- **Instanciación del controlador (`self.eeprom_i2c`):** Crea el módulo `I2CEEPROMController` conectándolo al dominio de reloj de 40 MHz y añadiendo los archivos Verilog de la carpeta `i2c/` al flujo de síntesis con *Yosys/Apicula*.
+- **Mapeo en el bus del sistema (`self.bus.add_slave`):** Conecta la interfaz Wishbone (`self.eeprom_i2c.bus`) al árbitro principal del bus del FemtoRV32 asignándole una región dedicada en el mapa de memoria:
+  - **Dirección base (`origin`):** `0x80450000`.
+  - **Tamaño de región (`size`):** `0x00001000` (4 KiB reservados).
+  - **Permisos y caché (`mode="rw", cached=False`):** Habilita lectura y escritura directa (*Memory-Mapped I/O*) sin caché, asegurando que cada acceso desde el firmware en C interactúe directamente con los registros del controlador I2C.
