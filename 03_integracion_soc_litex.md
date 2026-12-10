@@ -53,6 +53,12 @@ En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA *
 ),
 ```
 
+- **Pin 24 (scl)**: Línea de reloj del bus I2C (Serial Clock).
+
+- **Pin 23 (sda)**: Línea bidireccional de datos del bus I2C (Serial Data).
+
+- **Estándar eléctrico (LVCMOS33)**: Configura ambos pines para operar con niveles lógicos CMOS de bajo voltaje a 3.3 V, compatibles con las especificaciones eléctricas de la EEPROM ST24C04.
+
 ## 3. Instanciación en el SoC (`FPGBC_unal_target.py`)
 
 La integración en el sistema principal ocurre dentro del constructor `__init__` de la clase **`BaseSoC(SoCCore)`** en `FPGBC_unal_target.py`, donde el procesador configurado por defecto es **`femtorv`** (variante **`intermissum`**) operando a una frecuencia de sistema `sys_clk_freq = 40e6` (40 MHz) generada por el PLL (`_CRG`).
