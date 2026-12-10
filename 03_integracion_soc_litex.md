@@ -6,7 +6,7 @@ La integración del controlador para la EEPROM **ST24C04** dentro del sistema en
 
 ## 1. Wrapper en Migen/LiteX (`i2c_litex.py`)
 
-El archivo i2c_litex_2.py es un adaptador de hardware (wrapper) escrito en Python usando los frameworks Migen y LiteX. Su único trabajo es servir de traductor entre el bus interno del procesador RISC-V (Wishbone) y tu bloque de hardware escrito en Verilog (peripheral_i2c), para que el código en C pueda leer y escribir en la EEPROM como si fuera una posición normal de memoria.
+El archivo i2c_litex_2.py es un adaptador de hardware (wrapper) escrito en Python usando los frameworks Migen y LiteX sirviendo de traductor entre el bus interno del procesador RISC-V (Wishbone) y el bloque en Verilog (peripheral_i2c), para que el código en C pueda leer y escribir en la EEPROM.
 
 ```python
 import os
@@ -15,6 +15,8 @@ from migen import *
 from litex.gen import *
 from litex.soc.interconnect import wishbone
 ```
+
+Se importan las librerias que permiten describir los circuitos digitales.
 
 class I2CEEPROMController(LiteXModule):
 
@@ -30,9 +32,9 @@ def __init__(self, platform, pads, clk_freq=40_000_000):
         d_out  = Signal(32)
         active = Signal()
 ```
-- **self.bus**: Crea el puerto esclavo Wishbone estándar de LiteX. Tiene un ancho de datos de 32 bits (porque el procesador FemtoRV32 es de 32 bits) y un ancho de dirección de 30 bits. ¿Por qué 30 bits y no 32? Porque Wishbone direcciona palabras de 4 bytes (32 bits), omitiendo los 2 bits menos significativos de la dirección en bytes ($2^{30} \text{ palabras} \times 4 \text{ bytes} = 4 \text{ GB}$ de espacio de direcciones).
+- **self.bus**: Este crea el puerto esclavo Wishbone estándar de LiteX. Tiene un ancho de datos de 32 bits (por el procesador FemtoRV32 de 32 bits) y un ancho de dirección de 30 bits.
 
-- **Signal()**: Declara cables físicos internos de 1 bit (cs, rd, wr, active) y un bus de 32 bits (d_out) que conectarán la lógica de traducción con la caja negra en Verilog.
+- **Signal()**: Declara cables físicos internos de 1 bit (cs, rd, wr, active) y un bus de 32 bits.
 
 ### Conexión de puertos entre Verilog (`peripheral_i2c`) y el SoC
 
