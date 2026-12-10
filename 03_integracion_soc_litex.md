@@ -1,12 +1,38 @@
 # 3. Integración en el SoC LiteX
 
-La integración del controlador para la EEPROM **ST24C04** dentro del sistema en chip (SoC) basado en el procesador RISC-V **FemtoRV32** (*variante intermissum*) se estructura en tres capas ubicadas en la carpeta `Códigos/02_litex_soc/`: un adaptador de bus en Migen/LiteX, la definición de restricciones físicas de la tarjeta y la instanciación dentro del mapa de memoria del procesador.
+La integración del controlador para la EEPROM **ST24C04** dentro del sistema en chip (SoC) basado en el procesador de la placa RISC-V **FemtoRV32** se estructura en tres archivos ubicados en la carpeta `Códigos/02_litex_soc/`: un adaptador de bus en Migen/LiteX, la definición de restricciones físicas de la tarjeta y la instanciación dentro del mapa de memoria del procesador.
 
 ---
 
 ## 1. Wrapper en Migen/LiteX (`i2c_litex.py`)
 
-El módulo `I2CEEPROMController` actúa como puente traductor entre el bus estándar **Wishbone** de 32 bits del SoC LiteX y la interfaz nativa del módulo Verilog `peripheral_i2c` (ubicado en `Códigos/02_litex_soc/i2c/*.v`, cuyos archivos fuente se añaden automáticamente a la síntesis mediante `platform.add_source(vfile)`).
+El archivo i2c_litex_2.py es un adaptador de hardware (wrapper) escrito en Python usando los frameworks Migen y LiteX. Su único trabajo es servir de traductor entre el bus interno del procesador RISC-V (Wishbone) y tu bloque de hardware escrito en Verilog (peripheral_i2c), para que el código en C pueda leer y escribir en la EEPROM como si fuera una posición normal de memoria.
+
+```python
+import os
+import glob
+from migen import *
+from litex.gen import *
+from litex.soc.interconnect import wishbone
+```
+
+class I2CEEPROMController(LiteXModule):
+
+El módulo `I2CEEPROMController` actúa como puente traductor entre el bus estándar **Wishbone** de 32 bits del SoC LiteX y la interfaz nativa del módulo Verilog `peripheral_i2c`, donde se crea el Wishbone y la estructura de los cables internos por:
+
+```python
+def __init__(self, platform, pads, clk_freq=40_000_000):
+        self.bus = wishbone.Interface(data_width=32, adr_width=30)
+
+        cs     = Signal()
+        rd     = Signal()
+        wr     = Signal()
+        d_out  = Signal(32)
+        active = Signal()
+```
+- **self.bus**: Crea el puerto esclavo Wishbone estándar de LiteX. Tiene un ancho de datos de 32 bits (porque el procesador FemtoRV32 es de 32 bits) y un ancho de dirección de 30 bits. ¿Por qué 30 bits y no 32? Porque Wishbone direcciona palabras de 4 bytes (32 bits), omitiendo los 2 bits menos significativos de la dirección en bytes ($2^{30} \text{ palabras} \times 4 \text{ bytes} = 4 \text{ GB}$ de espacio de direcciones).
+
+- **Signal()**: Declara cables físicos internos de 1 bit (cs, rd, wr, active) y un bus de 32 bits (d_out) que conectarán la lógica de traducción con la caja negra en Verilog.
 
 ### Conexión de puertos entre Verilog (`peripheral_i2c`) y el SoC
 
