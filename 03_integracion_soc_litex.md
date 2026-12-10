@@ -90,7 +90,7 @@ La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` d
 
 ## 2. Definición de pines en la plataforma (`FPGBC_unal_platform.py`)
 
-El archivo `FPGBC_unal_platform_2.py` es repsesentar el mapa físico de la placa FPGBC para LiteX, la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC y además define las restricciones:
+El archivo `FPGBC_unal_platform_2.py` es representar el mapa físico de la placa FPGBC para LiteX, la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC y además define las restricciones:
 
 ```python
 # EEPROM I2C
@@ -105,7 +105,19 @@ El archivo `FPGBC_unal_platform_2.py` es repsesentar el mapa físico de la placa
 
 - **Pin 23 (sda)**: Línea bidireccional de datos del bus I2C (Serial Data).
 
-- **Estándar eléctrico (LVCMOS33)**: Configura ambos pines para operar con niveles lógicos CMOS de bajo voltaje a 3.3 V.
+- **Estándar eléctrico (LVCMOS33)**: Configura ambos pines para operar bajo voltaje a 3.3 V, que es el voltaje de alimentación del chip ST24C04 en la placa.
+- El botón central de la rueda de volumen (pin 120) se asignó temporalmente como global_rst_n para reiniciar el SoC durante pruebas.
+
+Además de definir el modelo exacto de la FPGA con:
+
+```python
+class Platform(GowinPlatform):
+    default_clk_name   = "clk40"
+    default_clk_period = 1e9/40e6 # 25ns
+
+    def __init__(self, toolchain="apicula"):
+        GowinPlatform.__init__(self, "GW2AR-LV18EQ144PC8/I7", _io, toolchain=toolchain, devicename="GW2AR-18C")
+```
 
 ## 3. Instanciación en el SoC (`FPGBC_unal_target.py`)
 
