@@ -36,6 +36,26 @@ def __init__(self, platform, pads, clk_freq=40_000_000):
 
 - **Signal()**: Declara cables físicos internos de 1 bit (cs, rd, wr, active) y un bus de 32 bits.
 
+Luego pasa a la traducción de direcciones con:
+```python
+byte_addr = Signal(5)
+        self.comb += byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))
+```
+Pasa entonces al protocolo Wishbone:
+```python
+# Protocolo Wishbone clásico
+        self.comb += [
+            active.eq(self.bus.cyc & self.bus.stb),
+            cs.eq(active),
+            wr.eq(active & self.bus.we & ~self.bus.ack),
+            rd.eq(active & ~self.bus.we & ~self.bus.ack),
+            self.bus.dat_r.eq(d_out),
+        ]
+
+        self.sync += [
+            self.bus.ack.eq(active & ~self.bus.ack)
+        ]
+```
 ### Conexión de puertos entre Verilog (`peripheral_i2c`) y el SoC
 
 La instanciación mediante `Instance("peripheral_i2c", ...)` conecta las señales de control, reloj, bus y pines físicos de la siguiente manera:
@@ -57,7 +77,7 @@ El protocolo Wishbone se completa generando `self.bus.ack` de forma síncrona me
 
 ### Registros mapeados en memoria (Base `0x80450000`)
 
-En lugar de utilizar registros CSR generados automáticamente, este *wrapper* expone directamente los registros internos del bloque `peripheral_i2c` como un esclavo Wishbone mapeado en memoria a partir de la dirección base **`0x80450000`**.
+En lugar de utilizar registros CSR generados automáticamente, este adaptador de hardware expone directamente los registros internos del bloque `peripheral_i2c` como un esclavo Wishbone mapeado en memoria a partir de la dirección base **`0x80450000`**.
 
 La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` desplaza 2 bits a la izquierda la dirección de palabra del bus (`adr[2:0]`) para alinearla a múltiplos de 4 bytes, exponiendo los **4 registros de 32 bits** utilizados por el firmware en C (`eeprom_scores.c`):
 
@@ -70,7 +90,7 @@ La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` d
 
 ## 2. Definición de pines en la plataforma (`FPGBC_unal_platform.py`)
 
-En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA **Gowin GW2AR-LV18EQ144PC8/I7**, dispositivo `GW2AR-18C`), la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC:
+En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA **Gowin GW2AR-LV18EQ144PC8/I7**), la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC:
 
 ```python
 # EEPROM I2C
@@ -85,13 +105,13 @@ En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA *
 
 - **Pin 23 (sda)**: Línea bidireccional de datos del bus I2C (Serial Data).
 
-- **Estándar eléctrico (LVCMOS33)**: Configura ambos pines para operar con niveles lógicos CMOS de bajo voltaje a 3.3 V, compatibles con las especificaciones eléctricas de la EEPROM ST24C04.
+- **Estándar eléctrico (LVCMOS33)**: Configura ambos pines para operar con niveles lógicos CMOS de bajo voltaje a 3.3 V.
 
 ## 3. Instanciación en el SoC (`FPGBC_unal_target.py`)
 
-La integración en el sistema principal ocurre dentro del constructor `__init__` de la clase **`BaseSoC(SoCCore)`** en `FPGBC_unal_target.py`, donde el procesador configurado por defecto es **`femtorv`** (variante **`intermissum`**) operando a una frecuencia de sistema `sys_clk_freq = 40e6` (40 MHz) generada por el PLL (`_CRG`).
+La integración en el sistema principal ocurre dentro del constructor `__init__` de la clase **`BaseSoC(SoCCore)`** en `FPGBC_unal_target.py`, donde el procesador configurado por defecto es **`femtorv`** operando a una frecuencia de sistema `sys_clk_freq = 40e6` (40 MHz) generada por el PLL (`_CRG`).
 
-Inmediatamente después de inicializar el núcleo base (`SoCCore.__init__`), se ejecuta el bloque condicional controlado por el parámetro `with_eeprom_i2c` (habilitado por defecto salvo que se especifique `--no-eeprom-i2c` por línea de comandos):
+Después de inicializar el núcleo base (`SoCCore.__init__`), se ejecuta el bloque condicional controlado por el parámetro `with_eeprom_i2c` habilitado por defecto:
 
 ```python
 # EEPROM I2C (ST24C04) ---------------------------------------------------------------------
@@ -112,7 +132,7 @@ if with_eeprom_i2c:
 La conexión al bus del procesador se realiza en tres pasos:
 
 - **Solicitud de pines (`platform.request("eeprom_i2c")`):** Extrae los pines físicos `23` (`sda`) y `24` (`scl`) definidos en la plataforma y los entrega como objeto `eeprom_pads`.
-- **Instanciación del controlador (`self.eeprom_i2c`):** Crea el módulo `I2CEEPROMController` conectándolo al dominio de reloj de 40 MHz y añadiendo los archivos Verilog de la carpeta `i2c/` al flujo de síntesis con *Yosys/Apicula*.
+- **Instanciación del controlador (`self.eeprom_i2c`):** Crea el módulo `I2CEEPROMController` conectándolo al dominio de reloj de 40 MHz y añadiendo los archivos Verilog de la carpeta `i2c/` al flujo de síntesis.
 - **Mapeo en el bus del sistema (`self.bus.add_slave`):** Conecta la interfaz Wishbone (`self.eeprom_i2c.bus`) al árbitro principal del bus del FemtoRV32 asignándole una región dedicada en el mapa de memoria:
   - **Dirección base (`origin`):** `0x80450000`.
   - **Tamaño de región (`size`):** `0x00001000` (4 KiB reservados).
