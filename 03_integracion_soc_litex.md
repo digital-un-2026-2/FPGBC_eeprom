@@ -45,6 +45,28 @@ La lógica combinacional `byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))` d
 En el archivo de plataforma `FPGBC_unal_platform.py` (configurado para la FPGA **Gowin GW2AR-LV18EQ144PC8/I7**, dispositivo `GW2AR-18C`), la lista `_io` declara el recurso `"eeprom_i2c"` asociando las líneas del bus I2C a los pines físicos correspondientes de la consola FPGBC:
 
 ```python
+
+
+## 3. Instanciación en el SoC (`FPGBC_unal_target.py`)
+
+La integración en el sistema principal ocurre dentro del constructor `__init__` de la clase **`BaseSoC(SoCCore)`** en `FPGBC_unal_target.py`, donde el procesador configurado por defecto es **`femtorv`** (variante **`intermissum`**) operando a una frecuencia de sistema `sys_clk_freq = 40e6` (40 MHz) generada por el PLL (`_CRG`).
+
+Inmediatamente después de inicializar el núcleo base (`SoCCore.__init__`), se ejecuta el bloque condicional controlado por el parámetro `with_eeprom_i2c` (habilitado por defecto salvo que se especifique `--no-eeprom-i2c` por línea de comandos):
+
+```python
+# EEPROM I2C (ST24C04) ---------------------------------------------------------------------
+if with_eeprom_i2c:
+    eeprom_pads = platform.request("eeprom_i2c")
+    self.eeprom_i2c = I2CEEPROMController(
+        platform = platform,
+        pads     = eeprom_pads,
+        clk_freq = int(sys_clk_freq)
+    )
+    self.bus.add_slave(
+        name   = "eeprom_i2c",
+        slave  = self.eeprom_i2c.bus,
+        region = SoCRegion(origin=0x80450000, size=0x00001000, mode="rw", cached=False)
+    )
 # EEPROM I2C
 ("eeprom_i2c", 0,
     Subsignal("scl", Pins("24")),
