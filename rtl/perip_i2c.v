@@ -14,7 +14,7 @@ module peripheral_i2c #(
 );
 
     // =========================================================================
-    // 1. TEMPORIZACIONES (100 kHz I2C y 10 ms espera t_WR de la ST24C04)
+    // 1. TEMPORIZACIONES (~50 kHz I2C [4 sub-pasos de 5 us] y 10 ms t_WR ST24C04)
     // =========================================================================
     localparam DELAY_10MS   = CLK_FREQ / 100;     // 400,000 ciclos @ 40 MHz
     localparam I2C_HALF_BIT = CLK_FREQ / 200_000; // 200 ciclos @ 40 MHz
@@ -32,8 +32,8 @@ module peripheral_i2c #(
     assign scl = scl_reg;
 
     // =========================================================================
-    // 3. REGISTROS MAPEADOS EN MEMORIA (Base 0x00450000)
-    //    0x00: I2C_ADDR   [7:0] Dirección EEPROM (0x00..0xFF)
+    // 3. REGISTROS MAPEADOS EN MEMORIA (offsets relativos a EEPROM_I2C_BASE)
+    //    0x00: I2C_ADDR   [7:0] Dirección EEPROM bloque 0 (0x00..0xFF)
     //    0x04: I2C_DATA   [7:0] Write: dato a enviar | Read: dato leído
     //    0x08: I2C_CTRL   [0]: start_write, [1]: start_read (auto-limpiables)
     //    0x0C: I2C_STATUS [0]: busy, [1]: ack_error
@@ -107,7 +107,7 @@ module peripheral_i2c #(
                 endcase
             end
 
-// Lectura hacia el CPU (solo cuando cs y rd están activos)
+            // Lectura hacia el CPU (solo cuando cs y rd están activos)
             if (cs && rd) begin
                 case (addr)
                     5'h00:   d_out <= {24'd0, reg_addr};
@@ -119,6 +119,8 @@ module peripheral_i2c #(
             end else begin
                 d_out <= 32'd0;
             end
+        end
+    end
 
     // =========================================================================
     // 6. MÁQUINA DE ESTADOS I2C (Mismo motor probado en top_eeprom_test.v)
