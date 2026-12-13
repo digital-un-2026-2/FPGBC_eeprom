@@ -47,13 +47,13 @@ class I2CEEPROMController(LiteXModule):
             i_wr       = wr,
             o_d_out    = d_out,
             io_sda     = pads.sda,
-            io_scl     = pads.scl,
+            o_scl      = pads.scl,   # <-- CAMBIO 1: o_scl en lugar de io_scl
         )
 
-        # Incluye automáticamente los archivos Verilog del periférico I2C
-        soc_dir = os.path.dirname(os.path.abspath(__file__))
-        cores_dir = os.path.join(soc_dir, "i2c")
-        vfiles = sorted(glob.glob(os.path.join(cores_dir, "*.v")))
-        assert vfiles, f"No se encontraron archivos Verilog I2C en {cores_dir}"
+        # <-- CAMBIO 2: Ruta relativa a ../rtl/ respecto a gateware/i2c_litex.py
+        gateware_dir = os.path.dirname(os.path.abspath(__file__))
+        rtl_dir = os.path.abspath(os.path.join(gateware_dir, "..", "rtl"))
+        vfiles = sorted(glob.glob(os.path.join(rtl_dir, "*.v")))
+        assert vfiles, f"No se encontraron archivos Verilog I2C en {rtl_dir}"
         for vfile in vfiles:
             platform.add_source(vfile)
