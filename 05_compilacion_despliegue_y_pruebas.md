@@ -187,33 +187,45 @@ Escribe el puntaje y presiona Enter: 50
 
 ---
 
-### Etapa 5: Versión Definitiva en el SoC LiteX (`0x80450000` y Nombres de hasta 7 Caracteres)
+### Etapa 5: Versión Inicial en el SoC LiteX — Puntajes Top 3 (`0x10`–`0x37`, Magic `0xA7`)
 
-* EL objetivo final fue integrar el controlador I²C en el SoC completo de LiteX ([FPGBC_unal_target.py](Códigos/02_litex_soc/FPGBC_unal_target.py)) mapeado en la región sin caché `0x80450000`, ampliando el formato de nombres a **7 caracteres** (`MAX_NAME_LEN = 7`, ocupando 12 bytes por registro entre las direcciones `0x14` y `0x37` con *Magic Byte* `0xA7` en `0x10`).
-
+* El objetivo de esta etapa fue integrar el controlador I²C en el SoC completo de LiteX (`FPGBC_unal_target.py`) mapeado en la región sin caché `0x80450000`, soportando nombres de hasta **7 caracteres** (`MAX_NAME_LEN = 7`, ocupando 12 bytes por registro entre las direcciones `0x14` y `0x37` con *Magic Byte* `0xA7` en `0x10`).
 * **Compilación y Despliegue en LiteX:**
-  1. **Compilación del binario (`demo.bin`):**
-     ```bash
-     cd ~/Documentos/FPGBC_digital_UN_Jzc/firmware/test/eeprom
-     pixi run make clean && pixi run make
-     ```
-  2. **Carga del bitstream del SoC en la FPGA (JTAG):**
-     ```bash
-     cd ~/Documentos/FPGBC_digital_UN_Jzc
-     pixi run openFPGALoader \
-         --cable ft232RL \
-         --pins TXD:CTS:DTR:RXD \
-         --freq 1000000 \
-         --write-sram \
-         --bitstream soc/build/FPGBC_unal_platform/gateware/FPGBC_unal_platform.fs
-     ```
-  3. **Transmisión del firmware vía UART (`litex_term` a 115200 baudios):**
-     Al abrir `litex_term`, si el BIOS de LiteX ya se encuentra en el *prompt* `litex>`, se envía el comando `serialboot` para disparar la descarga de `demo.bin` hacia la dirección de ejecución `0x40000000`:
-     ```bash
-     sudo .pixi/envs/default/bin/litex_term --speed 115200 /dev/ttyUSB0 --kernel firmware/test/eeprom/demo.bin
-     ```
-* **Resultado Final Validado en Hardware Real:**
-  Al arrancar el programa tras el *boot* serial, el driver consulta automáticamente el *Magic Byte* (`0xA7`) en `0x10` y recupera los puntajes almacenados previamente en la EEPROM física sin pérdida de información:
+1. **Compilación del binario (`demo.bin`):**
+```bash
+cd ~/Documentos/FPGBC_digital_UN_Jzc
+make -C firmware/test/eeprom clean
+pixi run make -C firmware/test/eeprom BUILD_DIR=$(pwd)/soc/build/FPGBC_unal_platform
+
+```
+
+
+2. **Carga del bitstream del SoC en la FPGA (cables en modo JTAG):**
+```bash
+cd ~/Documentos/FPGBC_digital_UN_Jzc
+pixi run openFPGALoader \
+    --cable ft232RL \
+    --pins TXD:CTS:DTR:RXD \
+    --freq 1000000 \
+    --write-sram \
+    --bitstream soc/build/FPGBC_unal_platform/gateware/FPGBC_unal_platform.fs
+
+```
+
+
+3. **Transmisión del firmware vía UART (`litex_term` a 115200 baudios, cables en modo UART):**
+Al abrir `litex_term`, si el BIOS de LiteX se encuentra en el *prompt* `litex>`, se envía el comando `serialboot` para descargar `demo.bin` en la dirección de ejecución `0x40000000`:
+```bash
+sudo modprobe ftdi_sio
+sudo .pixi/envs/default/bin/litex_term --speed 115200 $(ls /dev/ttyUSB* | head -n 1) --kernel firmware/test/eeprom/demo.bin
+
+```
+
+
+
+
+* **Resultado Validado en Hardware Real:**
+Al arrancar el programa tras el *boot* serial, el driver consulta el *Magic Byte* (`0xA7`) en `0x10` y recupera los puntajes almacenados previamente en la EEPROM física sin pérdida de información:
 
 ```text
 litex> serialboot
@@ -235,4 +247,67 @@ Executing booted program at 0x40000000
 2. SUSAN - 89 pts
 3. --- - 0 pts
 Opciones: [n] Nuevo puntaje  [x] Resetear  [r] Leer EEPROM:
+
+```
+
+---
+
+### Etapa 6: Driver Definitivo para el Juego — Perfiles de Jugador con 3 Ranuras (`0x40`–`0x91`, Magic `0xB8`)
+
+* Para la integración con el juego **Pong**, se desarrolló el driver modular `eeprom_perfil` (`firmware/test/eeprom_perfil/`), ubicado en una región aislada de la EEPROM (`0x40`–`0x91`, *stride* de `0x20` bytes por ranura y *Magic Byte* `0xB8`) para evitar colisiones con las pruebas anteriores (`0x10`–`0x37`). Cada ranura almacena un nombre de hasta **12 caracteres** (`MAX_NAME_LEN = 12`) más un contador de partidas ganadas (`uint32_t`).
+
+* **Compilación y Despliegue en LiteX:**
+1. **Compilación del binario de perfiles (`demo.bin`):**
+```bash
+cd ~/Documentos/FPGBC_digital_UN_Jzc
+make -C firmware/test/eeprom_perfil clean
+pixi run make -C firmware/test/eeprom_perfil BUILD_DIR=$(pwd)/soc/build/FPGBC_unal_platform
+
+```
+
+
+2. **Reinicio del SoC cargando el bitstream en SRAM (cables en modo JTAG):**
+```bash
+cd ~/Documentos/FPGBC_digital_UN_Jzc
+pixi run openFPGALoader \
+    --cable ft232RL \
+    --pins TXD:CTS:DTR:RXD \
+    --freq 1000000 \
+    --write-sram \
+    --bitstream soc/build/FPGBC_unal_platform/gateware/FPGBC_unal_platform.fs
+
+```
+
+
+3. **Carga del firmware por UART (`litex_term` a 115200 baudios, cables en modo UART):**
+*(Si el BIOS muestra `litex>`, escribir `serialboot` y presionar Enter para iniciar la transferencia).*
+```bash
+sudo modprobe ftdi_sio
+sudo .pixi/envs/default/bin/litex_term --speed 115200 $(ls /dev/ttyUSB* | head -n 1) --kernel firmware/test/eeprom_perfil/demo.bin
+
+```
+
+
+
+
+* **Resultado Final Validado en Hardware Real (Coexistencia sin Colisiones):**
+Se comprobó que las 3 ranuras mantienen sus nombres y victorias de forma independiente y persisten intactas incluso tras alternar la ejecución con el binario de puntajes Top 3 (`0xA7`) y tras desconectar la alimentación de la FPGA:
+
+```text
+[INIT] 3 Ranuras listas en 0x40..0x91 (Magic 0xB8).
+
+=== RANURAS DE GUARDADO (EEPROM ST24C04) ===
+  [Ranura 1] Usuario: PAOLA        | Victorias: 3
+  [Ranura 2] Usuario: pablo        | Victorias: 1
+  [Ranura 3] Usuario: ---          | Victorias: 0
+============================================
+
+[Ranura activa: 2] Menu:
+  1. Ver las 3 ranuras guardadas
+  2. Cambiar ranura activa (1-3)
+  3. Registrar nuevo usuario en ranura activa
+  4. Sumar +1 victoria en ranura activa
+  5. Resetear ranura activa
+>
+
 ```

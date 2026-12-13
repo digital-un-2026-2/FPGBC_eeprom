@@ -2,23 +2,11 @@
 
 Esta sección describe el Hardware RTL que permite a la consola FPGBC **guardar datos de forma permanente** (por ejemplo, los puntajes de los jugadores) en una memoria EEPROM externa.
 
-## Contenido del documento
-
-| Sección | Tema |
-| :--- | :--- |
-| **1** | Arquitectura general, conexión al bus del SoC y trazabilidad en código *(este archivo)* |
-| 2 | Mapa de registros CSR (`0x80450000`) y su decodificación en RTL (offsets `5'h00`, `5'h04`, `5'h08`, `5'h0C`) |
-| 3 | Máquina de estados finitos (FSM) del maestro I2C: `ST_IDLE`, `ST_WR_*`, `ST_EEPROM_WAIT`, `ST_RD_*` |
-| 4 | Temporización I2C a 100 kHz y control tri-estado de `SDA`/`SCL` (`I2C_HALF_BIT`, `DELAY_10MS`, `sub_step`) |
-| 5 | Verificación RTL y simulación en GTKWave (`top_eeprom_test.v`, ACK/NACK, diagnóstico por UART) |
-
----
-
 ## Sección 1: Arquitectura General, Conexión al Bus del SoC
 
 ### 1.1 Visión general del subsistema
 
-El subsistema de almacenamiento no volátil del FPGBC es un **controlador maestro I2C** integrado dentro de un System-on-Chip (SoC) que se sintetiza en la FPGA Gowin GW2AR-18C. Su función es dar **persistencia de datos** (como la tabla de puntajes altos, o *High Scores*) conectando el procesador con la memoria EEPROM externa `ST24C04`.
+El subsistema de almacenamiento no volátil del FPGBC es un **controlador maestro I2C** integrado dentro de un System-on-Chip (SoC) que se sintetiza en la FPGA Gowin GW2AR-18C. Su función es dar **persistencia de datos** conectando el procesador con la memoria EEPROM externa `ST24C04`.
 
 
 El sistema se organiza en cinco niveles encadenados. Cada uno puede enviar y recibir información del siguiente:
@@ -28,7 +16,7 @@ El sistema se organiza en cinco niveles encadenados. Cada uno puede enviar y rec
 | 1 | **Procesador RISC-V** | `FemtoRV32` (variante `FemtoRVIntermissumIRQ`) | Ejecuta el firmware. Opera a **40 MHz** (`sys_clk_freq`), reloj que genera el PLL interno `GW2APLL` a partir del oscilador de la tarjeta (pin `11`). |
 | 2 | **Bus del sistema** | Wishbone | Bus síncrono de 32 bits. Transporta las peticiones de lectura y escritura con las señales de control `cyc`, `stb`, `we`, la dirección y los datos `dat_w` / `dat_r`. |
 | 3 | **Wrapper LiteX** | `I2CEEPROMController` (`i2c_litex.py`) | Módulo Migen/Python que hace de puente entre Wishbone y el periférico. Convierte la dirección de palabra en un *offset* de 5 bits (`byte_addr`) e instancia el módulo Verilog. |
-| 4 | **Núcleo RTL Verilog** | `peripheral_i2c` (`perip_i2c.v`) | Contiene los registros mapeados en memoria (CSR), la FSM que genera el protocolo I2C a **100 kHz** y los buffers de drenador abierto (*open-drain*). |
+| 4 | **Núcleo RTL Verilog** | `peripheral_i2c` (`perip_i2c.v`) | Contiene los registros mapeados en memoria (CSR), la FSM que genera el protocolo I2C a **50 kHz** (ver §4.1) y los buffers de drenador abierto (*open-drain*). |
 | 5 | **Memoria EEPROM** | `ST24C04` | Memoria no volátil I2C de 4 Kbit (2 bloques de 256 bytes), conectada a los pines de la FPGA. |
 
 De esta manera, el firmware escribe en una dirección de memoria especial, el bus Wishbone la entrega al wrapper, el wrapper la traduce a señales simples, el RTL la guarda en un registro y activa la FSM, y la FSM mueve los pines `SDA` y `SCL` para que la EEPROM reciba el dato.
@@ -107,7 +95,7 @@ El `ack` está registrado, así que llega **un ciclo de reloj después** de la p
 
 #### Dos detalles sobre las líneas I2C
 
-- **`sda` es de drenador abierto.** El módulo solo puede *bajar* la línea a `0` o *soltarla* (`1'bz`, alta impedancia). Nunca fuerza un `1`. Quien la sube a `1` es una resistencia *pull-up* externa, como exige el estándar I2C. Así, el maestro y la EEPROM pueden compartir la misma línea sin cortocircuitarse. *Analogía:* varias personas comparten una cuerda, cada una solo puede jalarla hacia abajo o soltarla, y un resorte la devuelve arriba.
+- **`sda` es de drenador abierto.** El módulo solo puede *bajar* la línea a `0` o *soltarla* (`1'bz`, alta impedancia). Nunca fuerza un `1`. Quien la sube a `1` es una resistencia *pull-up* externa, como exige el estándar I2C. Así, el maestro y la EEPROM pueden compartir la misma línea sin cortocircuitarse. 
 - **`scl` es una salida directa.** El maestro controla el reloj sin soltarlo, por lo que este diseño no admite *clock stretching* (que el esclavo retenga `SCL` en bajo para pedir más tiempo).
 
 ---
@@ -167,450 +155,389 @@ flowchart LR
     class EEPROM eepromStyle;
 ```
 
-#### Cómo leer el diagrama
 
-El diagrama se lee **de izquierda a derecha**, igual que viaja una orden desde el firmware hasta la memoria. Los colores identifican cada nivel. Recorrido unidad por unidad:
+## 2. Mapa de registros CSR (`0x80450000`) y cómo los decodifica el RTL
 
-1. **CPU RISC-V (azul, extremo izquierdo).** Es el punto de partida. Ejecuta el firmware y genera los accesos a memoria. La flecha doble hacia el bus indica que envía órdenes y también recibe datos.
-2. **Bus Wishbone (naranja, a la derecha de la CPU).** Es el canal compartido de 32 bits. La etiqueta de la flecha que lo une con el wrapper muestra qué señales lo atraviesan: control (`cyc`, `stb`, `we`), dirección de palabra (`adr[2:0]`) y datos (`dat_w` hacia el periférico, `dat_r` de regreso).
-3. **Wrapper LiteX (verde, dentro del SoC).** Es el traductor. Recibe las señales Wishbone y entrega al RTL señales más simples: `cs`, `rd`, `wr`, la dirección en bytes `addr[4:0]` y los datos `d_in[31:0]`. En el nodo se ve también su región de memoria (`0x80450000`, 4 KB) y que no usa caché. La respuesta regresa por la flecha `d_out[31:0]`.
-4. **Núcleo RTL (rojo, a la derecha del wrapper).** Es el bloque central. `peripheral_i2c` contiene la FSM y los cuatro registros que el firmware puede tocar, dibujados como cajas pequeñas unidas al bloque principal: `I2C_ADDR` (`0x00`), `I2C_DATA` (`0x04`), `I2C_CTRL` (`0x08`) e `I2C_STATUS` (`0x0C`). Las dos flechas que salen de él hacia la derecha son las líneas `sda` y `scl`.
-5. **Pines físicos (morado, fuera del SoC).** El pin 23 (`SDA`) y el pin 24 (`SCL`) son la frontera entre el interior de la FPGA y el mundo exterior, ambos con estándar eléctrico `LVCMOS33` (3.3 V). `SDA` tiene flecha doble porque la línea transporta datos en ambos sentidos; `SCL` tiene una sola flecha porque solo sale de la FPGA.
-6. **EEPROM `ST24C04` (marrón, extremo derecho).** Es el destino final. Recibe el reloj por `SCL` y intercambia datos por `SDA`.
+### 2.1 Los cuatro registros
 
----
+Desde el punto de vista del firmware, el controlador I2C es solo **cuatro "casillas" de memoria**. El procesador escribe y lee en ellas con `sw` y `lw` como si fueran RAM, pero cada casilla está conectada a hardware.
 
-### 1.5 Trazabilidad directa en el código fuente (*Source Code Traceability*)
+| Offset | Dirección (SoC) | Nombre | Acceso | Bits útiles | Qué hace |
+| :-: | :---: | :--- | :-: | :-: | :--- |
+| `0x00` | `0x80450000` | `I2C_ADDR` | R/W | `[7:0]` | Dirección **dentro** de la EEPROM (`0x00`–`0xFF`) donde se escribe o de donde se lee. Se guarda en `reg_addr`. |
+| `0x04` | `0x80450004` | `I2C_DATA` | R/W | `[7:0]` | Al **escribir** guarda el byte que se enviará (`reg_tx_data`). Al **leer** devuelve el último byte recibido de la EEPROM (`reg_rx_data`). Son dos registros distintos que comparten dirección. |
+| `0x08` | `0x80450008` | `I2C_CTRL` | solo W | `[1:0]` | El "botón de arranque". Bit 0 = `start_wr_req` (iniciar escritura), bit 1 = `start_rd_req` (iniciar lectura). Se **auto-limpia**: no hay que volver a ponerlo en 0. Si se lee, devuelve `0`. |
+| `0x0C` | `0x8045000C` | `I2C_STATUS` | solo R | `[1:0]` | Bit 0 = `busy` (la FSM está trabajando). Bit 1 = `ack_error` (la EEPROM no contestó con ACK en algún byte). |
 
-Esta sección sigue una escritura completa **paso a paso**, desde el firmware en C hasta las líneas eléctricas de la FPGA, e indica el archivo donde vive cada etapa.
+> **Analogía.** Es la ventanilla de un banco: `I2C_ADDR` es el número de casilla, `I2C_DATA` es lo que se deposita, `I2C_CTRL` es el timbre y `I2C_STATUS` es el letrero de "ocupado / libre".
 
-| Paso | Capa | Archivo |
-| :-: | :--- | :--- |
-| 1 | Aplicación de usuario (C) | `main.c` |
-| 2 | Driver de bajo nivel (C) | `eeprom_scores.c` |
-| 3 | Mapeo del esclavo en el SoC (Python) | `FPGBC_unal_target.py` |
-| 4 | Wrapper LiteX (Python/Migen) | `i2c_litex.py` |
-| 5 | Decodificación y FSM (Verilog) | `perip_i2c.v` |
-| 6 | Asignación de pines (Python) | `FPGBC_unal_platform.py` |
+### 2.2 De la dirección Wishbone al `addr` del Verilog
 
-#### Paso 1: Aplicación de usuario (`main.c`)
-
-Cuando el usuario guarda un registro desde el menú, el firmware llama a la función del driver de puntajes.
-
-```c
-// Archivo fuente: main.c
-static void registrar_manual(void) {
-    // ... captura de nombre y puntaje ...
-    scores_registrar(nom, pts);
-}
-```
-
-#### Paso 2: Driver C de bajo nivel (`eeprom_scores.c`)
-
-El driver define las direcciones absolutas de los registros (MMIO) y escribe un byte siguiendo el orden obligatorio: esperar a que el hardware esté libre, cargar dirección, cargar dato y, al final, dar la orden.
-
-```c
-// Archivo fuente: eeprom_scores.c
-#define I2C_ADDR   (*(volatile uint32_t *)0x80450000)
-#define I2C_DATA   (*(volatile uint32_t *)0x80450004)
-#define I2C_CTRL   (*(volatile uint32_t *)0x80450008)
-#define I2C_STATUS (*(volatile uint32_t *)0x8045000C)
-
-static void eeprom_write_byte(uint8_t addr, uint8_t data) {
-    while (I2C_STATUS & 0x01); // Espera a que busy = 0
-    I2C_ADDR = addr;           // Dirección interna de la EEPROM (offset 0x00)
-    I2C_DATA = data;           // Byte a transmitir (offset 0x04)
-    I2C_CTRL = 0x01;           // Inicia la escritura, start_write (offset 0x08)
-    while (I2C_STATUS & 0x01); // Espera a que la FSM termine
-}
-```
-
-La palabra clave `volatile` obliga al compilador a ejecutar cada lectura y escritura tal como está escrita, sin optimizarlas ni eliminarlas. Es el complemento, en software, de `cached=False` en hardware.
-
-#### Paso 3: Mapeo del esclavo en el SoC (`FPGBC_unal_target.py`)
-
-Aquí se crea el controlador y se le asigna su región de memoria en el bus Wishbone. Es el paso que hace que la dirección `0x80450000` "exista".
+El bus Wishbone numera por **palabras** de 4 bytes y el RTL trabaja con **bytes**. El wrapper (`i2c_litex.py`) hace la conversión pegando dos ceros a la derecha, que equivale a multiplicar por 4:
 
 ```python
-# Archivo fuente: FPGBC_unal_target.py
-if with_eeprom_i2c:
-    eeprom_pads = platform.request("eeprom_i2c")
-    self.eeprom_i2c = I2CEEPROMController(
-        platform = platform,
-        pads     = eeprom_pads,
-        clk_freq = int(sys_clk_freq)
-    )
-    self.bus.add_slave(
-        name   = "eeprom_i2c",
-        slave  = self.eeprom_i2c.bus,
-        region = SoCRegion(origin=0x80450000, size=0x00001000, mode="rw", cached=False)
-    )
-```
-
-#### Paso 4: Wrapper LiteX e instanciación del módulo (`i2c_litex.py`)
-
-El wrapper traduce los accesos Wishbone a señales nativas y declara el módulo Verilog con `Instance(...)`. Primero calcula el *offset* en bytes, después genera `cs`, `rd` y `wr` (ver sección 1.3) y finalmente conecta todos los puertos.
-
-```python
-# Archivo fuente: i2c_litex.py
-# Convierte la dirección de palabra Wishbone (adr[2:0]) en byte offset (0x00, 0x04, 0x08, 0x0C)
+# i2c_litex.py
 byte_addr = Signal(5)
 self.comb += byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))
-
-# Generación del control de ciclo Wishbone
-self.comb += [
-    active.eq(self.bus.cyc & self.bus.stb),
-    cs.eq(active),
-    wr.eq(active & self.bus.we & ~self.bus.ack),
-    rd.eq(active & ~self.bus.we & ~self.bus.ack),
-    self.bus.dat_r.eq(d_out),
-]
-
-self.sync += [
-    self.bus.ack.eq(active & ~self.bus.ack)
-]
-
-# Instanciación explícita del hardware Verilog
-self.specials += Instance("peripheral_i2c",
-    p_CLK_FREQ = int(clk_freq),
-    i_clk      = ClockSignal("sys"),
-    i_rst      = ResetSignal("sys"),
-    i_d_in     = self.bus.dat_w,
-    i_cs       = cs,
-    i_addr     = byte_addr,
-    i_rd       = rd,
-    i_wr       = wr,
-    o_d_out    = d_out,
-    io_sda     = pads.sda,
-    io_scl     = pads.scl,
-)
 ```
 
-Un ejemplo de la conversión de direcciones: la palabra Wishbone `adr = 2` (`3'b010`) se convierte en `byte_addr = 5'b01000 = 0x08`, que es el offset de `I2C_CTRL`.
+| `bus.adr[2:0]` | `addr` (5 bits) | Registro |
+| :-: | :-: | :--- |
+| `3'b000` | `5'h00` | `I2C_ADDR` |
+| `3'b001` | `5'h04` | `I2C_DATA` |
+| `3'b010` | `5'h08` | `I2C_CTRL` |
+| `3'b011` | `5'h0C` | `I2C_STATUS` |
 
-#### Paso 5: Decodificación y máquina de estados en Verilog (`perip_i2c.v`)
-
-El RTL recibe los comandos, los guarda en registros internos y maneja el bus de drenador abierto. Observe que las escrituras solo se aceptan si `busy` es `0` (`cs && wr && !busy`): esa es la razón por la que el firmware espera a que `busy` baje antes de escribir.
+### 2.3 Escritura desde la CPU (bloque 5 de `perip_i2c.v`)
 
 ```verilog
-// Archivo fuente: perip_i2c.v
-// Extracto resumido: se omiten las declaraciones internas (sda_out, scl_reg, reg_addr, ...)
-// y la decodificación exacta de bits de d_in; ver el archivo completo.
-module peripheral_i2c #(
-    parameter CLK_FREQ = 40_000_000
-)(
-    input  wire        clk,
-    input  wire        rst,
-    input  wire [31:0] d_in,
-    input  wire        cs,
-    input  wire [4:0]  addr,
-    input  wire        rd,
-    input  wire        wr,
-    output reg  [31:0] d_out,
-    inout  wire        sda,
-    output wire        scl
-);
-
-// Asignación tri-estado open-drain
-assign sda = sda_out ? 1'bz : 1'b0;
-assign scl = scl_reg;
-
-// Registro de escrituras MMIO desde el procesador
 always @(posedge clk) begin
     if (rst) begin
-        reg_addr     <= 8'h00;
-        reg_tx_data  <= 8'h00;
-        start_wr_req <= 1'b0;
-        start_rd_req <= 1'b0;
-        d_out        <= 32'd0;
+        reg_addr <= 8'h00;  reg_tx_data <= 8'h00;
+        start_wr_req <= 1'b0;  start_rd_req <= 1'b0;  d_out <= 32'd0;
     end else begin
+        // (a) los pulsos de arranque se borran cuando la FSM ya salió de IDLE
+        if (state != ST_IDLE) begin
+            start_wr_req <= 1'b0;
+            start_rd_req <= 1'b0;
+        end
+        // (b) escritura de registros: SOLO si el controlador no está ocupado
         if (cs && wr && !busy) begin
             case (addr)
                 5'h00: reg_addr    <= d_in[7:0];
                 5'h04: reg_tx_data <= d_in[7:0];
                 5'h08: begin
-                    start_wr_req <= d_in;
-                    start_rd_req <= d_in;
+                    start_wr_req <= d_in[0];
+                    start_rd_req <= d_in[1];
                 end
             endcase
         end
-        // ... lectura MMIO e interfaz de estado ...
-    end
-end
+        ...
 ```
 
-#### Paso 6: Asignación de pines físicos (`FPGBC_unal_platform.py`)
+Hay tres decisiones de diseño en estas líneas:
 
-Por último, se define a qué pines de la FPGA Gowin GW2AR-18C (paquete EQ144) quedan conectadas `SDA` y `SCL`, y con qué estándar eléctrico.
+1. **`!busy` protege la transacción en curso.** Si la CPU escribiera `I2C_ADDR` a mitad de una trama, cambiaría la dirección que se está enviando. Con esta guarda, las escrituras que llegan con `busy = 1` **se pierden en silencio**. Por eso el firmware hace primero `while (I2C_STATUS & 1);`.
+2. **`start_*_req` se queda en 1 hasta que la FSM lo "recoge"** (cuando `state` deja de ser `ST_IDLE`), no un solo ciclo. Así la FSM nunca se pierde un arranque, aunque tarde un ciclo en reaccionar.
+3. **`busy` incluye `start_wr_req || start_rd_req`.** Entre la escritura de `I2C_CTRL` y el cambio de estado hay un par de ciclos. Si `busy` no cubriera ese hueco, el firmware podría leer `busy = 0` justo después de dar la orden y pensar que ya terminó.
 
-```python
-# Archivo fuente: FPGBC_unal_platform.py
-# EEPROM I2C
-("eeprom_i2c", 0,
-    Subsignal("scl", Pins("24")),
-    Subsignal("sda", Pins("23")),
-    IOStandard("LVCMOS33")
-),
-```
-
-#### Resumen del recorrido completo
-
-| Paso | Quién actúa | Qué hace |
-| :-: | :--- | :--- |
-| 1 | `main.c` | Llama a `scores_registrar(nom, pts)`. |
-| 2 | `eeprom_scores.c` | Escribe `I2C_ADDR`, `I2C_DATA` e `I2C_CTRL` en `0x8045xxxx`. |
-| 3 | `FPGBC_unal_target.py` | Hace que esas direcciones lleguen al controlador I2C, sin caché. |
-| 4 | `i2c_litex.py` | Traduce Wishbone a `cs`, `rd`, `wr`, `addr`, `d_in` y llama al Verilog. |
-| 5 | `perip_i2c.v` | Guarda los valores en registros y arranca la FSM; esta maneja `SDA` y `SCL`. |
-| 6 | `FPGBC_unal_platform.py` | Lleva `SDA` y `SCL` a los pines 23 y 24, hacia la EEPROM. |
-
-Aquí tienes la **Sección 2** de `02_hardware_rtl_verilog.md` lista para copiar y pegar directamente debajo de tu Sección 1, con la tabla de registros CSR, la decodificación en Verilog y la trazabilidad exacta en `perip_i2c.v` e `i2c_litex.py`:
-
-
-## 2. Mapa de Registros CSR (`0x80450000`) y Decodificación en RTL
-
-### 2.1 Tabla de Registros Mapeados en Memoria (MMIO)
-
-El núcleo `peripheral_i2c` expone cuatro registros de 32 bits alineados a palabra, accesibles desde el procesador `FemtoRV32` a partir de la dirección base `0x80450000` (en el SoC LiteX) mediante desplazamientos de 4 bytes:
-
-| Offset | Dirección Física (SoC) | Nombre Simbólico | Acceso | Bits Activos | Valor Reset | Descripción Técnica y Funcional |
-| :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| `0x00` | `0x80450000` | `I2C_ADDR` | R/W | `[7:0]` | `0x00` | Almacena la dirección interna de memoria (*Word Address*, `0x00`–`0xFF`) dentro de la EEPROM ST24C04. |
-| `0x04` | `0x80450004` | `I2C_DATA` | R/W | `[7:0]` | `0x00` | Registro de datos bidireccional: en escritura guarda el byte a transmitir (`reg_tx_data`); en lectura entrega el byte recuperado desde la EEPROM (`reg_rx_data`). |
-| `0x08` | `0x80450008` | `I2C_CTRL` | W | `[1:0]` | `0x00` | Registro de disparo de operación: escribir `0x01` inicia una transacción de **escritura** (`start_wr_req`); escribir `0x02` inicia una transacción de **lectura** (`start_rd_req`). |
-| `0x0C` | `0x8045000C` | `I2C_STATUS` | R | `[1:0]` | `0x00` | Banderas de estado del hardware: Bit `[0]` = `busy` (`1` mientras la FSM está activa); Bit `[1]` = `ack_error` (`1` si el esclavo ST24C04 no respondió con ACK). |
-
----
-
-### 2.2 Decodificación de Direcciones desde el Bus Wishbone
-
-El procesador RISC-V emite direcciones de palabra de 32 bits sobre el bus Wishbone (`bus.adr`). En `Códigos/02_litex_soc/i2c_litex.py`, los tres bits menos significativos de `bus.adr` se desplazan dos posiciones a la izquierda concatenando dos ceros (`Cat(Constant(0, 2), self.bus.adr[:3])`) para reconstruir el desplazamiento exacto en bytes (`addr[4:0]`):
-
-```python
-# Archivo: Códigos/02_litex_soc/i2c_litex.py
-byte_addr = Signal(5)
-self.comb += byte_addr.eq(Cat(Constant(0, 2), self.bus.adr[:3]))
-
-```
-
-De este modo, los accesos consecutivos del procesador se traducen directamente a los valores de `addr` esperados por el decodificador en Verilog:
-
-* `bus.adr[2:0] == 3'b000` $\rightarrow$ `addr = 5'h00` (`I2C_ADDR`)
-* `bus.adr[2:0] == 3'b001` $\rightarrow$ `addr = 5'h04` (`I2C_DATA`)
-* `bus.adr[2:0] == 3'b010` $\rightarrow$ `addr = 5'h08` (`I2C_CTRL`)
-* `bus.adr[2:0] == 3'b011` $\rightarrow$ `addr = 5'h0C` (`I2C_STATUS`)
-
----
-
-### 2.3 Lógica Síncrona de Escritura y Protección contra Sobrescritura (`perip_i2c.v`)
-
-Dentro de `Códigos/01_rtl_verilog/perip_i2c.v`, la escritura de los registros internos está condicionada por la expresión `if (cs && wr && !busy)`. Esta guarda en hardware impide que el procesador altere `reg_addr` o `reg_tx_data` mientras la máquina de estados finitos (FSM) está ejecutando una trama I²C en curso:
+### 2.4 Lectura hacia la CPU
 
 ```verilog
-// Archivo: Códigos/01_rtl_verilog/perip_i2c.v
-always @(posedge clk) begin
-    if (rst) begin
-        reg_addr     <= 8'h00;
-        reg_tx_data  <= 8'h00;
-        start_wr_req <= 1'b0;
-        start_rd_req <= 1'b0;
-    end else begin
-        // Limpieza automática de peticiones tras ser capturadas por la FSM
-        start_wr_req <= 1'b0;
-        start_rd_req <= 1'b0;
-
-        if (cs && wr && !busy) begin
+        if (cs && rd) begin
             case (addr)
-                5'h00: reg_addr    <= d_in[7:0];
-                5'h04: reg_tx_data <= d_in[7:0];
-                5'h08: begin
-                    start_wr_req <= d_in[0]; // 0x01 -> Inicia secuencia de escritura I2C
-                    start_rd_req <= d_in[1]; // 0x02 -> Inicia secuencia de lectura I2C
-                end
+                5'h00:   d_out <= {24'd0, reg_addr};
+                5'h04:   d_out <= {24'd0, reg_rx_data};
+                5'h08:   d_out <= 32'd0;
+                5'h0C:   d_out <= {30'd0, ack_error, busy};
+                default: d_out <= 32'd0;
             endcase
+        end else begin
+            d_out <= 32'd0;
         end
-    end
-end
-
 ```
+
+`d_out` es un **registro** (se actualiza en el flanco de reloj), no lógica combinacional. Entonces el dato llega **un ciclo después** de `rd`. Eso encaja con el wrapper: `ack` también se registra, así que la CPU recibe el `ack` justo cuando `d_out` ya tiene el valor. Cuando no hay lectura, `d_out` vuelve a `0`.
+
+### 2.5 Figura 1: la CPU carga los registros y la FSM arranca
+
+![Fig. 1 CPU escribe registros](Imagenes/rtl/01_cpu_escribe_registros.png)
+
+**Qué hay en cada fila (de arriba a abajo)**
+
+* `clk`: reloj de 40 MHz. Cada periodo mide 25 ns.
+* `cs`, `wr`: la "petición" de la CPU. Cada escritura es un pulso de 1 ciclo (así lo fabrica el wrapper).
+* `addr`, `d_in`: a qué registro y qué valor. En la simulación conservan el último valor entre pulsos porque el testbench no los borra. Lo que manda es `cs && wr`.
+* `reg_addr`, `reg_tx_data`: los registros internos que van capturando.
+* `start_wr_req`, `busy`, `state`: el arranque de la FSM.
+
+**Cómo leerla (izquierda → derecha)**
+
+1. Primer pulso: `addr = 0x0`, `d_in = 0x10`. Un ciclo después `reg_addr` pasa de `0x00` a `0x10`.
+2. Segundo pulso: `addr = 0x4`, `d_in = 0xA7`. `reg_tx_data` pasa a `0xA7`.
+3. Tercer pulso: `addr = 0x8`, `d_in = 0x1`. `start_wr_req` sube a 1 y `busy` sube **en el mismo instante** (porque `busy` incluye `start_wr_req`).
+4. Un ciclo más tarde la FSM ve el pedido y `state` pasa de `0 IDLE` a `1 WR_START`. Después `start_wr_req` baja solo, porque `state != ST_IDLE`.
 
 ---
 
-### 2.4 Multiplexación de Lectura hacia el Procesador (`d_out`)
+---
 
-Cuando el procesador ejecuta una lectura (`cs && rd`), el periférico retorna en el bus de datos `d_out[31:0]` el contenido del registro seleccionado extendido con ceros en los bits superiores:
+## 3. La máquina de estados: una FSM y un serializador 
 
-```verilog
-// Archivo: Códigos/01_rtl_verilog/perip_i2c.v
-always @(*) begin
-    case (addr)
-        5'h00:   d_out = {24'd0, reg_addr};
-        5'h04:   d_out = {24'd0, reg_rx_data};
-        5'h0C:   d_out = {30'd0, ack_error, busy};
-        default: d_out = 32'd0;
-    endcase
-end
+### 3.1 La idea central
 
-```
+Mandar un byte por I2C exige 9 pulsos de reloj (8 bits más el ACK). Si la FSM tuviera un estado por cada pulso, serían decenas de estados.
 
-* **Lectura de `0x0C` (`I2C_STATUS`):** El firmware evalúa `I2C_STATUS & 0x01` para sincronizar el *polling* del bit `busy` y verifica `(I2C_STATUS >> 1) & 0x01` para detectar errores de reconocimiento (`ack_error`) en el noveno pulso de reloj I²C.
-* **Lectura de `0x04` (`I2C_DATA`):** Una vez que `busy` regresa a `0` tras una operación de lectura (`I2C_CTRL = 0x02`), los bits `[7:0]` contienen el byte muestreado desde la EEPROM ST24C04.
+**Cómo se entregan el trabajo (esto es lo que muestra la Figura 6):**
 
-Con el archivo `perip_i2c.v` real a la vista, ya podemos completar **02_hardware_rtl_verilog.md** con precisión exacta. De paso, fíjate en un detalle sutil del bloque 5 de tu Verilog: `d_out` es un registro síncrono (`always @(posedge clk)`) y los pulsos `start_wr_req` / `start_rd_req` se limpian en cuanto `state != ST_IDLE` (esto ya quedó reflejado con exactitud abajo).
+1. En un estado como `ST_WR_ADDR`, la FSM ejecuta **una sola vez** `i2c_tx_byte <= reg_addr; next_state <= ST_WR_DATA; byte_active <= 1`.
+2. Desde el siguiente ciclo manda el serializador. `state` **no cambia** en todo el byte (180 µs).
+3. Al terminar el noveno pulso, el serializador hace `state <= next_state` y `byte_active <= 0`.
 
-Aquí tienes las **Secciones 3, 4 y 5** listas para copiar y pegar debajo de la Sección 2 de `02_hardware_rtl_verilog.md`:
+### 3.2 Figura 6: el relevo entre estados
 
+![Fig. 6 Transición 3 a 4](Imagenes/rtl/06_transicion_estado_3_a_4.png)
 
-## 3. Máquina de Estados Finitos (FSM) del Controlador Maestro I²C
-
-El módulo `peripheral_i2c` implementa una arquitectura jerárquica de control compuesta por una **FSM principal de 14 estados (`ST_IDLE` a `ST_RD_STOP`)** acoplada a un **motor serializador/deserializador de bytes (`byte_active`)** que gestiona la transmisión de los 8 bits más el noveno ciclo de reconocimiento (`ACK`/`NACK`).
-
-### 3.1 Diagrama de Estados (Mermaid)
+### 3.3 Diagrama de estados
 
 ```mermaid
 stateDiagram-v2
     [*] --> ST_IDLE
+    ST_IDLE --> ST_WR_START : start_wr_req
+    ST_IDLE --> ST_RD_START1 : start_rd_req
 
-    ST_IDLE --> ST_WR_START : start_wr_req == 1
-    ST_IDLE --> ST_RD_START1 : start_rd_req == 1
+    ST_WR_START --> ST_WR_CTRL : START hecho
+    ST_WR_CTRL --> ST_WR_ADDR : byte 0xA0 + ACK
+    ST_WR_ADDR --> ST_WR_DATA : byte reg_addr + ACK
+    ST_WR_DATA --> ST_WR_STOP : byte reg_tx_data + ACK
+    ST_WR_STOP --> ST_EEPROM_WAIT : STOP hecho
+    ST_EEPROM_WAIT --> ST_IDLE : 10 ms
 
-    state "Ciclo de Escritura (Byte Write)" as WRITE_FLOW {
-        ST_WR_START --> ST_WR_CTRL : Condición START
-        ST_WR_CTRL --> ST_WR_ADDR : Envía 0xA0 + ACK
-        ST_WR_ADDR --> ST_WR_DATA : Envía reg_addr + ACK
-        ST_WR_DATA --> ST_WR_STOP : Envía reg_tx_data + ACK
-        ST_WR_STOP --> ST_EEPROM_WAIT : Condición STOP
-        ST_EEPROM_WAIT --> ST_IDLE : Espera t_WR (10 ms)
-    }
-
-    state "Ciclo de Lectura Aleatoria (Random Read)" as READ_FLOW {
-        ST_RD_START1 --> ST_RD_CTRL_W : Condición START
-        ST_RD_CTRL_W --> ST_RD_ADDR : Envía 0xA0 + ACK
-        ST_RD_ADDR --> ST_RD_RESTART : Envía reg_addr + ACK
-        ST_RD_RESTART --> ST_RD_CTRL_R : Condición Re-START
-        ST_RD_CTRL_R --> ST_RD_READ_BYTE : Envía 0xA1 + ACK
-        ST_RD_READ_BYTE --> ST_RD_STOP : Lee 8 bits + Master NACK
-        ST_RD_STOP --> ST_IDLE : Condición STOP
-    }
-
+    ST_RD_START1 --> ST_RD_CTRL_W : START hecho
+    ST_RD_CTRL_W --> ST_RD_ADDR : byte 0xA0 + ACK
+    ST_RD_ADDR --> ST_RD_RESTART : byte reg_addr + ACK
+    ST_RD_RESTART --> ST_RD_CTRL_R : Re-START hecho
+    ST_RD_CTRL_R --> ST_RD_READ_BYTE : byte 0xA1 + ACK
+    ST_RD_READ_BYTE --> ST_RD_STOP : 8 bits + NACK
+    ST_RD_STOP --> ST_IDLE : STOP hecho
 ```
 
-### 3.2 Descripción de los Estados de Control (`perip_i2c.v`)
+**Cómo leerlo.** Sale un único camino de `ST_IDLE` hacia arriba (escritura, 6 estados) o hacia abajo (lectura, 7 estados) y todos regresan a `ST_IDLE`. Si dos peticiones llegan juntas (`I2C_CTRL = 0x03`), gana la escritura porque el `if` la evalúa primero.
 
-La señal interna `busy` se mantiene en alto mediante lógica combinacional (`wire busy = (state != ST_IDLE) || byte_active || start_wr_req || start_rd_req;`) durante toda la secuencia, asegurando que el procesador espere hasta la liberación total del bus:
+### 3.4 Qué hace cada estado y cuánto dura
 
-1. **Estado de Reposo (`ST_IDLE = 4'd0`):** Mantiene ambas líneas en estado ocioso (`sda_out <= 1'b1`, `scl_reg <= 1'b1`). Al detectar `start_wr_req` o `start_rd_req`, limpia la bandera `ack_error` y salta a la rama correspondiente.
-2. **Rama de Escritura (`ST_WR_START` $\rightarrow$ `ST_EEPROM_WAIT`):**
-* `ST_WR_START` (`4'd1`): Genera la condición eléctrica de inicio bajando `SDA` mientras `SCL` permanece en alto.
-* `ST_WR_CTRL` (`4'd2`), `ST_WR_ADDR` (`4'd3`) y `ST_WR_DATA` (`4'd4`): Activan el motor serializador (`byte_active <= 1'b1`) para transmitir secuencialmente el byte de control de escritura (`CTRL_WRITE = 8'hA0`), la dirección interna de palabra (`reg_addr`) y el dato (`reg_tx_data`).
-* `ST_WR_STOP` (`4'd5`): Genera la condición de parada subiendo `SDA` mientras `SCL` está en alto.
-* `ST_EEPROM_WAIT` (`4'd6`): Mantiene ocupada la FSM durante **10 ms** (`DELAY_10MS = 400,000` ciclos) para respetar con margen el tiempo máximo de ciclo de escritura interna ($t_{WR} = 5\text{ ms}$) especificado en la hoja de datos de la ST24C04.
+Todos los tiempos son a 40 MHz, con el reloj I2C que genera el RTL (50 kHz, ver §4.1). Se midieron en la simulación.
 
+| # | Estado | Qué hace en los pines | Duración |
+| :-: | :--- | :--- | :-: |
+| 0 | `ST_IDLE` | `SDA = SCL = 1` (soltados). Espera `start_*_req`. Al aceptar, borra `ack_error`. | — |
+| 1 | `ST_WR_START` | **START:** SDA baja con SCL alto; luego baja SCL. | 15 µs |
+| 2 | `ST_WR_CTRL` | Envía `0xA0` (dirección de la EEPROM + bit 0 = escritura). | 180 µs |
+| 3 | `ST_WR_ADDR` | Envía `reg_addr` (a qué casilla escribir). | 180 µs |
+| 4 | `ST_WR_DATA` | Envía `reg_tx_data` (el dato). | 180 µs |
+| 5 | `ST_WR_STOP` | **STOP:** SDA sube con SCL alto. | 15 µs |
+| 6 | `ST_EEPROM_WAIT` | Bus libre; `busy` sigue en 1 mientras la EEPROM graba. | 10 ms |
+| 7 | `ST_RD_START1` | START (igual que el 1). | 15 µs |
+| 8 | `ST_RD_CTRL_W` | Envía `0xA0` ("voy a escribir", solo para fijar la dirección). | 180 µs |
+| 9 | `ST_RD_ADDR` | Envía `reg_addr`: el puntero interno de la EEPROM queda ahí. | 180 µs |
+| 10 | `ST_RD_RESTART` | **Re-START:** nuevo START sin haber liberado el bus. | 20 µs |
+| 11 | `ST_RD_CTRL_R` | Envía `0xA1` (dirección + bit 0 = lectura). | 180 µs |
+| 12 | `ST_RD_READ_BYTE` | La EEPROM maneja SDA; la FPGA muestrea 8 bits en `reg_rx_data` y contesta **NACK**. | 180 µs |
+| 13 | `ST_RD_STOP` | STOP. | 15 µs |
 
-3. **Rama de Lectura Aleatoria (`ST_RD_START1` $\rightarrow$ `ST_RD_STOP`):**
-* `ST_RD_START1` (`4'd7`), `ST_RD_CTRL_W` (`4'd8`) y `ST_RD_ADDR` (`4'd9`): Ejecutan una escritura ficticia (*dummy write*) enviando `0xA0` y `reg_addr` para posicionar el puntero interno de direcciones de la EEPROM.
-* `ST_RD_RESTART` (`4'd10`): Genera una condición de **Repeated START** sin liberar el bus, evitando que otro maestro interfiera antes de iniciar la fase de lectura.
-* `ST_RD_CTRL_R` (`4'd11`): Envía el byte de control en modo lectura (`CTRL_READ = 8'hA1`).
-* `ST_RD_READ_BYTE` (`4'd12`): Configura el serializador en modo recepción (`is_read_op <= 1'b1`) con `send_nack <= 1'b1`, capturando los 8 bits en `reg_rx_data` y respondiendo con un `NACK` de maestro en el noveno pulso para indicar fin de lectura de un único byte.
-* `ST_RD_STOP` (`4'd13`): Libera el bus mediante la condición `STOP` y retorna a `ST_IDLE`.
+**Por qué la lectura empieza con una "escritura falsa".** La EEPROM no sabe de qué casilla quieres leer, así que primero se le dice la dirección (estados 8 y 9, igual que en una escritura pero sin dato). Después se cambia a modo lectura con el Re-START y `0xA1`. El Re-START (sin STOP intermedio) mantiene el bus ocupado para que nadie más lo use entre medio.
 
+**`busy`** se define en una línea y cubre todo eso:
 
+```verilog
+wire busy = (state != ST_IDLE) || byte_active || start_wr_req || start_rd_req;
+```
+
+### 3.5 Figura 2: la trama de escritura completa
+
+![Fig. 2 Trama de escritura completa](Imagenes/rtl/02_trama_escritura_completa.png)
+
+**Qué hay en cada fila:** `scl` y `sda` son los dos pines físicos. En `sda`, el **verde** es el nivel que impone la FPGA (o la resistencia pull-up) y el **naranja** es una EEPROM que baja la línea. `state` muestra la fase, `byte_active` y `bit_idx` el serializador, `busy` y `ack_error` lo que vería el firmware.
+
+**Cómo leerla (izquierda → derecha)**
+
+1. **START** (≈0,9–15,9 µs): `sda` cae mientras `scl` está en alto. Es la señal para que la EEPROM empiece a escuchar.
+2. **`0xA0`**, **`0x10`** y **`0xA7`**: tres bloques de 180 µs. En cada uno `bit_idx` cuenta de 0 a 8 y `byte_active` se queda en 1.
+3. Al final de cada bloque aparece un **pulso naranja** en `sda`. Es el ACK: la EEPROM baja la línea en el noveno pulso. Son 3 bytes, 3 ACK.
+4. **STOP**: `sda` sube con `scl` en alto. La trama completa dura unos 570 µs. Lo que viene después (los 10 ms de espera) está en la Figura 7b.
+5. `busy` sube al principio y no baja en toda la ventana. `ack_error` permanece en 0.
+
+### 3.6 Figura 10: la trama de lectura completa
+
+![Fig. 10 Trama de lectura completa](Imagenes/rtl/10_trama_lectura_completa.png)
+
+Es la misma idea con dos diferencias: hay un **Re-START** en la mitad (entre `0x10` y `0xA1`) y el último byte lo maneja la EEPROM. Mientras `bit_idx` recorre el byte leído, `reg_rx_data` se va llenando de a un bit hasta quedar en `0xA7`. La trama dura unos 770 µs y no hay espera de 10 ms porque leer no graba nada.
 
 ---
 
-## 4. Generación de Temporización I²C (100 kHz) y Control Tri-Estado (`SDA`/`SCL`)
+---
 
-### 4.1 Cálculo de Parámetros de Tiempo (`CLK_FREQ = 40 MHz`)
+## 4. Temporización I2C y control de los pines `SDA` / `SCL`
 
-El módulo parametriza todos los intervalos temporales a partir de la frecuencia del reloj del sistema (`CLK_FREQ = 40_000_000`), lo que permite portar el núcleo a otras frecuencias sin alterar la lógica:
-
-| Parámetro Verilog | Fórmula | Valor @ 40 MHz | Equivalencia Temporal | Función en el Protocolo |
-| --- | --- | --- | --- | --- |
-| `I2C_HALF_BIT` | `CLK_FREQ / 200_000` | `200` ciclos | $5\ \mu\text{s}$ | Base de tiempo de sub-paso (`sub_step`). Cuatro sub-pasos ($4 \times 5\ \mu\text{s} = 20\ \mu\text{s}$) conforman un período completo de reloj serial $f_{SCL} = 50\text{ kHz}$–$100\text{ kHz}$ dentro del modo estándar I²C ($\le 100\text{ kHz}$). |
-| `DELAY_10MS` | `CLK_FREQ / 100` | `400,000` ciclos | $10\text{ ms}$ | Temporizador de retardo en `ST_EEPROM_WAIT` para garantizar la grabación física no volátil en la celda EEPROM ($t_{WR} \le 5\text{ ms}$). |
-
-### 4.2 Sub-pasos de Sincronización del Bit (`sub_step`)
-
-Cuando `byte_active == 1'b1`, el contador `bit_idx` recorre de `0` a `7` para los 8 bits de datos (MSB primero: `[7 - bit_idx]`) y toma el valor `8` para el noveno ciclo (`ACK`/`NACK`). Cada bit se subdivide en cuatro fases (`sub_step` de `0` a `3`) que garantizan estabilidad de datos antes del flanco de subida de `SCL`:
+### 4.1 De 40 MHz a la velocidad del bus
 
 ```verilog
-// Archivo: Códigos/01_rtl_verilog/perip_i2c.v
-case (sub_step)
-    3'd0: begin // SCL en bajo: prepara el bit en SDA (setup time)
-        scl_reg <= 1'b0;
-        if (bit_idx < 8)
-            sda_out <= is_read_op ? 1'b1 : i2c_tx_byte[7 - bit_idx];
-        else
-            sda_out <= is_read_op ? send_nack : 1'b1;
-        sub_step <= 3'd1;
-    end
-    3'd1: begin // Flanco de subida de SCL
-        scl_reg  <= 1'b1;
-        sub_step <= 3'd2;
-    end
-    3'd2: begin // Mitad de pulso alto de SCL: muestreo seguro de SDA o ACK
-        if (bit_idx < 8) begin
-            if (is_read_op)
-                reg_rx_data[7 - bit_idx] <= sda;
-        end else begin
-            if (!is_read_op && (sda == 1'b1))
-                ack_error <= 1'b1; // El esclavo no bajó SDA en el 9° ciclo
-        end
-        sub_step <= 3'd3;
-    end
-    3'd3: begin // Flanco de bajada de SCL y avance de bit
-        scl_reg  <= 1'b0;
-        sub_step <= 3'd0;
-        if (bit_idx < 8) bit_idx <= bit_idx + 1;
-        else begin
-            bit_idx     <= 0;
-            byte_active <= 1'b0;
-            state       <= next_state;
-        end
-    end
-endcase
-
+localparam DELAY_10MS   = CLK_FREQ / 100;      // 400 000 ciclos  = 10 ms
+localparam I2C_HALF_BIT = CLK_FREQ / 200_000;  // 200 ciclos      = 5 µs
 ```
 
-### 4.3 Control de Drenador Abierto (*Open-Drain*)
+| Parámetro | Valor @ 40 MHz | Tiempo | Para qué sirve |
+| :--- | :-: | :-: | :--- |
+| `I2C_HALF_BIT` | 200 ciclos | 5 µs | Duración de **un sub-paso**. Todo el protocolo se mide en múltiplos de esto. |
+| `DELAY_10MS` | 400 000 ciclos | 10 ms | Espera de `ST_EEPROM_WAIT` tras un STOP de escritura. |
 
-Dado que el bus I²C es bidireccional en la línea `SDA` y requiere evitar cortocircuitos eléctricos cuando la memoria EEPROM toma control de la línea (durante el `ACK` o al transmitir datos leídos), el controlador nunca fuerza un `1` lógico activo sobre `SDA`:
+**Cuánto vale realmente la frecuencia de SCL.** Cada bit se reparte en **cuatro sub-pasos** (§4.2), de 5 µs cada uno:
+
+> 4 sub-pasos × 5 µs = **20 µs por bit** → f<sub>SCL</sub> = 1 / 20 µs = **50 kHz**
+
+En la simulación se midieron **20 µs** entre dos flancos de subida consecutivos de `scl`. Los comentarios de `perip_i2c.v` dicen "100 kHz", pero lo que genera el RTL es **50 kHz**, que sigue dentro de la norma I2C (modo estándar, máximo 100 kHz) y la EEPROM lo acepta sin problema. Para llegar a 100 kHz bastaría con `I2C_HALF_BIT = CLK_FREQ / 400_000` (100 ciclos = 2,5 µs).
+
+**Por qué 10 ms.** Después del STOP, la EEPROM graba internamente y no contesta nada durante ese tiempo (t<sub>WR</sub>). El diseño no consulta a la EEPROM: simplemente espera un tiempo fijo, 10 ms, que debe ser mayor o igual al t<sub>WR</sub> máximo del datasheet de la ST24C04. Conviene confirmar ese valor en tu hoja de datos (versiones anteriores del documento decían 5 ms).
+
+Con esto, los tiempos de cada fase salen por multiplicación:
+
+| Fase | Sub-pasos | Tiempo |
+| :--- | :-: | :-: |
+| START / STOP | 3 | 15 µs |
+| Re-START | 4 | 20 µs |
+| 1 byte (8 bits + ACK) | 9 × 4 = 36 | 180 µs |
+| Escritura completa (START + 3 bytes + STOP) | | ≈ 570 µs, más 10 ms de espera |
+| Lectura aleatoria (START + 2 bytes + Re-START + 2 bytes + STOP) | | ≈ 770 µs |
+
+### 4.2 Un bit por dentro: los cuatro sub-pasos
+
+El serializador usa un contador (`timer`) que cuenta hasta `I2C_HALF_BIT`. Cada vez que termina, ejecuta **una** rama del `case (sub_step)` y pasa a la siguiente.
 
 ```verilog
-// Archivo: Códigos/01_rtl_verilog/perip_i2c.v
+case (sub_step)
+    3'd0: begin  scl_reg <= 1'b0;                                // asegura SCL abajo
+                 if (bit_idx < 8) sda_out <= is_read_op ? 1'b1 : i2c_tx_byte[7 - bit_idx];
+                 else             sda_out <= is_read_op ? send_nack : 1'b1;
+                 sub_step <= 3'd1;  end
+    3'd1: begin  scl_reg <= 1'b1;  sub_step <= 3'd2;  end        // SCL sube
+    3'd2: begin  /* muestreo de SDA, ver abajo */  sub_step <= 3'd3;  end
+    3'd3: begin  scl_reg <= 1'b0;  sub_step <= 3'd0;             // SCL baja y se avanza de bit
+                 if (bit_idx < 8) bit_idx <= bit_idx + 1;
+                 else begin bit_idx <= 0; byte_active <= 1'b0; state <= next_state; end  end
+endcase
+```
+
+> **Ojo con la lectura de las ondas.** Cada rama se ejecuta **al final** de los 5 µs en que `sub_step` tiene ese valor. Por eso, en la Figura 3, el cambio de `sda` aparece cuando `sub_step` **pasa** de `000` a `001`, y no mientras vale `000`.
+
+### 4.3 Figura 3: anatomía de un bit
+
+![Fig. 3 Anatomía de un bit](Imagenes/rtl/03_anatomia_de_un_bit.png)
+
+**Qué hay en cada fila:** `scl` (el reloj), `sda_out` (lo que el RTL pide: `1` = "suelto la línea"), `sda` (el nivel real en el pin), `sub_step` y `bit_idx`. Aquí se ve el bit 2 de `0xA0` (que vale 1), justo después del bit 1 (que vale 0).
+
+**Cómo leerla (izquierda → derecha)**
+
+1. **Flanco de bajada de SCL** (≈55,9 µs, fin del `case 3` del bit anterior). `bit_idx` pasa de 1 a 2.
+2. **5 µs de espera** con SCL abajo.
+3. **`case 0`** (≈60,9 µs): con SCL todavía abajo, el RTL pone en `sda_out` el bit nuevo (`i2c_tx_byte[7 - 2] = 1`). Es el momento seguro para cambiar SDA, porque la EEPROM solo mira SDA cuando SCL está arriba.
+4. **`case 1`** (≈65,9 µs): `scl_reg ← 1`. SCL sube y la EEPROM empieza a leer SDA.
+5. **`case 2`** (≈70,9 µs): mitad del pulso alto. Es el punto más estable para **leer** SDA (lo usa la lectura y la comprobación del ACK).
+6. **`case 3`** (≈75,9 µs): SCL baja, `bit_idx` pasa a 3 y se repite todo para el siguiente bit.
+
+La regla que se cumple siempre: **SDA solo cambia mientras SCL está abajo.** La única excepción son START y STOP (§4.5).
+
+### 4.4 Control de drenador abierto y quién maneja SDA
+
+```verilog
 assign sda = sda_out ? 1'bz : 1'b0;
 assign scl = scl_reg;
-
 ```
 
-* Cuando `sda_out == 1'b1`, el pin de la FPGA pasa a **alta impedancia (`1'bz`)**, permitiendo que las resistencias externas *pull-up* lleven la línea a $+3.3\text{ V}$ o que la EEPROM la lleve a `0 V` sin contención eléctrica.
-* Cuando `sda_out == 1'b0`, la FPGA drena la línea a tierra (`1'b0`).
+La FPGA solo puede **bajar** `SDA` o **soltarla** (`1'bz`, alta impedancia). Quien la sube es la resistencia pull-up. Así, cuando la EEPROM quiere hablar, la FPGA simplemente suelta la línea y no hay cortocircuito. *Analogía:* varias personas jalan la misma cuerda hacia abajo; un resorte la sube cuando nadie jala.
+
+| Momento | Quién maneja SDA | Cómo se ve en `sda_out` / `sda` |
+| :--- | :--- | :--- |
+| Bits 0–7 de un byte enviado | FPGA | `sda_out` = el bit, `sda` lo sigue |
+| Bit 8 (ACK) de un byte enviado | EEPROM | `sda_out = 1` (suelta); la EEPROM baja `sda` a 0 |
+| Bits 0–7 de un byte leído | EEPROM | `sda_out = 1`; `sda` = lo que ponga la EEPROM |
+| Bit 8 de un byte leído | FPGA | `sda_out = send_nack = 1` (NACK) |
+
+**Figura 4: ACK correcto.**
+
+![Fig. 4 ACK correcto](Imagenes/rtl/04_ack_correcto.png)
+
+1. En la franja naranja (`bit_idx = 8`) el RTL pone `sda_out = 1`, o sea, **suelta** SDA. Esto pasa en el `case 0` de ese noveno bit.
+2. La EEPROM baja `sda` a 0 (línea naranja en el pin: `sda_out = 1` pero `sda = 0`).
+3. En `case 2` el RTL lee `sda`. Como vale 0, **no** pone `ack_error`. En la última fila, `ack_error` sigue en 0.
+4. Al final del noveno pulso, la EEPROM suelta la línea y `state` avanza (`2 WR_CTRL → 3 WR_ADDR`).
+
+**Figura 5: sin ACK (la EEPROM no está o no contesta).**
+
+![Fig. 5 Sin ACK](Imagenes/rtl/05_ack_ausente_error.png)
+
+1. Igual que antes, la FPGA suelta SDA en el noveno pulso.
+2. Nadie la baja: la pull-up la deja en 1.
+3. En `case 2` el RTL ve `sda == 1` y ejecuta `ack_error <= 1`.
+4. Observación importante: **la FSM no se detiene.** Sigue enviando los demás bytes y espera los 10 ms. `ack_error` queda en 1 hasta la siguiente operación (la FSM lo limpia cuando acepta una nueva petición en `ST_IDLE`) y el firmware lo ve en `I2C_STATUS[1]`.
+
+```verilog
+// case 2 del serializador
+if (bit_idx < 8) begin
+    if (is_read_op) reg_rx_data[7 - bit_idx] <= sda;      // leer un bit de dato
+end else begin
+    if (!is_read_op && (sda == 1'b1)) ack_error <= 1'b1;  // falta el ACK
+end
+```
+
+### 4.5 Condiciones especiales: START, STOP y Re-START
+
+Son los únicos momentos en que `SDA` cambia con `SCL` **arriba**. La EEPROM los reconoce justamente por eso.
+
+| Condición | Qué ocurre | Dónde está en el RTL |
+| :--- | :--- | :--- |
+| **START** | SDA baja con SCL en alto; después baja SCL | `ST_WR_START`, `ST_RD_START1` (3 sub-pasos) |
+| **STOP** | SCL sube; después SDA sube con SCL en alto | `ST_WR_STOP`, `ST_RD_STOP` (3 sub-pasos) |
+| **Re-START** | SDA y SCL se sueltan, SCL sube, SDA baja con SCL en alto | `ST_RD_RESTART` (4 sub-pasos) |
+
+**Figura 7a: STOP.**
+
+![Fig. 7a Condición STOP](Imagenes/rtl/07a_condicion_stop.png)
+
+1. En `ST_WR_STOP`, primer sub-paso: `sda_out ← 0` y `scl_reg ← 0`. SDA queda abajo (ya sin EEPROM) y SCL abajo.
+2. Segundo sub-paso: `scl_reg ← 1`. SCL sube.
+3. Tercer sub-paso: `sda_out ← 1`. **SDA sube con SCL arriba**: esa es la condición STOP. El estado pasa a `6 EEPROM_WAIT`.
+
+**Figura 7b: la espera de 10 ms.**
+
+![Fig. 7b Espera 10 ms](Imagenes/rtl/07b_espera_10ms.png)
+
+Es la misma señal vista a escala de milisegundos. Durante `ST_EEPROM_WAIT`, `scl` y `sda` quedan quietos en 1 y solo `busy` indica que el controlador sigue ocupado: el temporizador cuenta 400 000 ciclos y recién entonces `state` vuelve a `0 IDLE` y `busy` baja. El firmware que hace `while (I2C_STATUS & 1);` se queda esperando justo aquí.
+
+**Figura 8: Re-START en la lectura.**
+
+![Fig. 8 Repeated START](Imagenes/rtl/08_lectura_repeated_start.png)
+
+1. A la izquierda termina el ACK de la dirección `0x10` (`state = 9 RD_ADDR`).
+2. Entra `ST_RD_RESTART`. La FPGA mantiene SDA suelta (en 1) mientras SCL está abajo.
+3. SCL sube.
+4. **SDA baja con SCL arriba** (en el recuadro): es un START nuevo, sin STOP antes. Luego baja SCL.
+5. Empieza `ST_RD_CTRL_R`, que envía `0xA1`. Fíjate que `byte_active` estuvo en 0 durante todo el Re-START, porque lo ejecuta la FSM y no el serializador.
+
+### 4.6 Figura 9: lectura del byte y NACK
+
+![Fig. 9 Lectura del byte y NACK](Imagenes/rtl/09_lectura_byte_y_nack.png)
+
+**Qué hay en cada fila:** `scl`, `sda_out`, `sda` (naranja = EEPROM bajando la línea), `bit_idx`, `reg_rx_data` (donde se reconstruye el byte) y `state`.
+
+**Cómo leerla (izquierda → derecha)**
+
+1. Con `state = 12 RD_READ_BYTE`, `sda_out` queda en 1 todo el tiempo: la FPGA **no maneja** SDA, la maneja la EEPROM.
+2. En cada pulso de `scl`, `sda` muestra un bit del dato `0xA7 = 1010 0111`, empezando por el más significativo. Los ceros aparecen en naranja (EEPROM bajando la línea) y los unos en verde (línea suelta y subida por la pull-up).
+3. En el `case 2` de cada bit el RTL guarda `sda` en `reg_rx_data[7 - bit_idx]`. Por eso `reg_rx_data` crece en escalera: `0x00 → 0x80 → 0xA0 → 0xA4 → 0xA6 → 0xA7`.
+4. En `bit_idx = 8` el maestro debería contestar al byte. Pone `sda_out = send_nack = 1` (**NACK**): "ya tengo lo que quería, no me mandes más". `sda` queda en 1.
+5. `ST_RD_STOP` genera el STOP y `state` vuelve a `0`. Cuando `busy` baja, el firmware lee `I2C_DATA` y recibe `0xA7`.
 
 ---
 
-## 5. Verificación RTL y Simulación en GTKWave
+---
 
-Antes de la síntesis física en la FPGA, el núcleo `peripheral_i2c` fue verificado mediante simulación funcional con **Icarus Verilog (`iverilog` / `vvp`)** y análisis de formas de onda en **GTKWave** utilizando un modelo comportamental de memoria esclava I²C.
+## 5. Verificación RTL y simulación
 
-### 5.1 Flujo de Simulación
+### 5.1 Cómo se verificó
+
+El módulo `peripheral_i2c` se simuló con **Icarus Verilog** y se revisaron las formas de onda (`.vcd`) con GTKWave. El testbench conecta el módulo a un **modelo comportamental de la ST24C04** (un bloque de 256 bytes que reconoce START/STOP, contesta ACK y entrega el byte pedido) y a una resistencia pull-up simulada (`tri1 sda`). La CPU se imita con tareas `bus_write` / `bus_read` que generan el mismo pulso de 1 ciclo que produce el wrapper.
 
 ```bash
-# Compilación del testbench y del módulo RTL
-iverilog -o sim_i2c.vvp Códigos/04_testbench_standalone/tb_perip_i2c.v Códigos/01_rtl_verilog/perip_i2c.v
-
-# Ejecución de la simulación y volcado de señales (.vcd)
-vvp sim_i2c.vvp
-
-# Visualización de formas de onda
-gtkwave dump_i2c.vcd
-
+iverilog -o sim_i2c.vvp tb_doc_i2c.v perip_i2c.v
+vvp sim_i2c.vvp          # imprime resultados y genera i2c.vcd
+gtkwave i2c.vcd          # ver las señales de las figuras
 ```
 
-### 5.2 Criterios Validados en las Formas de Onda
+El testbench ejecuta tres pruebas en orden:
 
-1. **Condiciones `START` y `STOP`:** Se verificó que las transiciones de `sda` ocurren exclusivamente mientras `scl` está en alto al inicio y cierre de cada trama, y nunca durante la ventana de datos válidos.
-2. **Trama de Escritura (`0xA0` + `reg_addr` + `reg_tx_data`):** Confirmación del desplazamiento MSB a LSB en `sda`, liberación a `1'bz` en el noveno ciclo (`bit_idx == 8`), recepción del pulso bajo (`ACK`) del esclavo y mantenimiento de `ack_error == 0`.
-3. **Temporización de Grabación (`ST_EEPROM_WAIT`):** Validación de que `busy` (`I2C_STATUS[0]`) permanece en alto durante los $10\text{ ms}$ posteriores al `STOP` antes de regresar a `ST_IDLE`.
-4. **Lectura Aleatoria (`0xA0` $\rightarrow$ `Re-START` $\rightarrow$ `0xA1`):** Comprobación del muestreo de los 8 bits entrantes en `reg_rx_data` durante `sub_step == 2` y generación del `NACK` de cierre antes del `STOP`.
-
+| # | Prueba | Qué se comprueba |
+| :-: | :--- | :--- |
+| 1 | `I2C_ADDR = 0x10`, `I2C_DATA = 0xA7`, `I2C_CTRL = 0x01` | La EEPROM modelo termina con `mem[0x10] = 0xA7`. |
+| 2 | `I2C_ADDR = 0x10`, `I2C_CTRL = 0x02` y luego leer `I2C_DATA` | Se lee `0xA7`: el dato hizo el viaje de ida y vuelta. |
+| 3 | Igual que 1, pero la EEPROM modelo **no contesta ACK** | `I2C_STATUS = 0x2`: `ack_error = 1` y `busy = 0` al final. |
 
