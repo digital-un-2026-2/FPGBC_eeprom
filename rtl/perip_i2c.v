@@ -107,8 +107,8 @@ module peripheral_i2c #(
                 endcase
             end
 
-            // Lectura hacia el CPU (registrada como en peripheral_uart)
-            if (cs) begin
+// Lectura hacia el CPU (solo cuando cs y rd están activos)
+            if (cs && rd) begin
                 case (addr)
                     5'h00:   d_out <= {24'd0, reg_addr};
                     5'h04:   d_out <= {24'd0, reg_rx_data};
@@ -119,8 +119,6 @@ module peripheral_i2c #(
             end else begin
                 d_out <= 32'd0;
             end
-        end
-    end
 
     // =========================================================================
     // 6. MÁQUINA DE ESTADOS I2C (Mismo motor probado en top_eeprom_test.v)
