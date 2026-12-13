@@ -47,10 +47,10 @@ class I2CEEPROMController(LiteXModule):
             i_wr       = wr,
             o_d_out    = d_out,
             io_sda     = pads.sda,
-            o_scl      = pads.scl,   # <-- CAMBIO 1: o_scl en lugar de io_scl
+            o_scl      = pads.scl,
         )
 
-        # <-- CAMBIO 2: Ruta relativa a ../rtl/ respecto a gateware/i2c_litex.py
+        # Carga de fuentes RTL relativas a ../rtl/ respecto a gateware/i2c_litex.py
         gateware_dir = os.path.dirname(os.path.abspath(__file__))
         rtl_dir = os.path.abspath(os.path.join(gateware_dir, "..", "rtl"))
         vfiles = sorted(glob.glob(os.path.join(rtl_dir, "*.v")))
