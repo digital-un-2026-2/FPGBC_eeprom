@@ -1,14 +1,20 @@
 # 4. Driver de Software y Aplicación en C
 
-Esta sección documenta la parte de **software** del subsistema de almacenamiento no volátil: la librería `eeprom_scores` (driver de bajo nivel + lógica de la tabla de puntajes) y la aplicación de prueba `main.c`, que se ejecuta sobre el procesador RISC-V **FemtoRV32** del SoC LiteX.
+Esta sección documenta la parte de **software** del subsistema de almacenamiento no volátil, que se ejecuta sobre el procesador RISC-V **FemtoRV32** del SoC LiteX. Hay **dos drivers** que comparten el mismo periférico I²C pero usan zonas distintas de la EEPROM:
 
-Archivos documentados (carpeta [`Códigos/03_firmware_c/`](Códigos/03_firmware_c/)):
+- **`eeprom_scores`** (primera versión): tabla Top 3 de puntajes, con la aplicación de prueba `main.c` (secciones 4.1 a 4.4).
+- **`eeprom_perfil`** (versión definitiva para el juego Pong): perfiles de jugador en 3 ranuras de guardado, con la aplicación de prueba `main_perfiljuego.c` (secciones 4.5 a 4.8).
+
+Archivos documentados:
 
 | Archivo | Rol |
 | :--- | :--- |
-| [`eeprom_scores.h`](Códigos/03_firmware_c/eeprom_scores.h) | Constantes del sistema, estructura `HighScore` y prototipos de la API pública. |
-| [`eeprom_scores.c`](Códigos/03_firmware_c/eeprom_scores.c) | Registros MMIO del periférico I²C, primitivas de lectura/escritura por *polling* y lógica del Top 3. |
-| [`main.c`](Códigos/03_firmware_c/main.c) | Aplicación interactiva por consola UART (menú `[n]`, `[x]`, `[r]`). |
+| [`firmware/eeprom_scores.h`](firmware/eeprom_scores.h) | Constantes del sistema, estructura `HighScore` y prototipos de la API pública. |
+| [`firmware/eeprom_scores.c`](firmware/eeprom_scores.c) | Registros MMIO del periférico I²C, primitivas de lectura/escritura por *polling* y lógica del Top 3. |
+| [`firmware/main.c`](firmware/main.c) | Aplicación interactiva por consola UART (menú `[n]`, `[x]`, `[r]`). |
+| [`firmware/Juego/eeprom_perfil.h`](firmware/Juego/eeprom_perfil.h) | Constantes, estructura `PerfilJugador` y prototipos de la API de 3 ranuras. |
+| [`firmware/Juego/eeprom_perfil.c`](firmware/Juego/eeprom_perfil.c) | Primitivas I²C con *timeout* y verificación de errores, y lógica de las ranuras. |
+| [`firmware/Juego/main_perfiljuego.c`](firmware/Juego/main_perfiljuego.c) | Menú interactivo por UART para validar las 3 ranuras (opciones `1` a `5`). |
 
 ## Contenido del documento
 
@@ -18,6 +24,11 @@ Archivos documentados (carpeta [`Códigos/03_firmware_c/`](Códigos/03_firmware_
 | **4.2** | Mapa de memoria en la EEPROM (*Magic Byte* y registros de puntajes) |
 | **4.3** | Primitivas I²C por *polling* y lógica de puntajes (`eeprom_scores.c`) |
 | **4.4** | Referencia de la API pública y aplicación (`main.c`) |
+| **4.5** | Driver de perfiles: arquitectura y estructuras (`eeprom_perfil.h`) |
+| **4.6** | Mapa de memoria de las 3 ranuras y mapa completo de la EEPROM |
+| **4.7** | Primitivas I²C con *timeout* y lógica de las ranuras (`eeprom_perfil.c`) |
+| **4.8** | Referencia de la API de perfiles y aplicación (`main_perfiljuego.c`) |
+| **4.9** | Comparación entre los dos drivers |
 
 ---
 
@@ -43,7 +54,7 @@ El software está dividido en tres capas. Cada capa solo conoce a la que está i
 └───────────────┬──────────────────────────────────────────────┘
                 │  Registros MMIO en 0x80450000 (volatile)
 ┌───────────────▼──────────────────────────────────────────────┐
-│  Hardware: peripheral_i2c (perip_i2c.v) → bus I²C → ST24C04   │
+│  Hardware: peripheral_i2c (rtl/perip_i2c.v) → I²C → ST24C04   │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -55,13 +66,13 @@ La aplicación **nunca** toca los registros del periférico: solo llama a las cu
 | :--- | :--- | :--- | :--- |
 | `MAX_SCORES` | `3` | `eeprom_scores.h` | Número de registros de la tabla (Top 3). |
 | `MAX_NAME_LEN` | `7` | `eeprom_scores.h` | Máximo de caracteres visibles del nombre. El arreglo reserva `MAX_NAME_LEN + 1 = 8` bytes para incluir el terminador `'\0'`. |
-| Dirección base del periférico | `0x80450000` | `eeprom_scores.c` (`#define I2C_ADDR`, …) | Inicio de la región de E/S mapeo en memoria (bus Wishbone, 4 KIB, si caché)donde el SoC ubica el controlador I²C (ver [documento 3](03_integracion_soc_litex.md)). |
-| Dirección esclava I²C | `0x50` (7 bits) | `perip_i2c.v` (`CTRL_WRITE = 8'hA0`, `CTRL_READ = 8'hA1`) | Dirección de la ST24C04 con `E1 = E2 = 0` y bloque 0. En el bus viaja desplazada un bit a la izquierda junto con el bit R/W: `0x50 << 1 \| 0 = 0xA0` (escritura) y `0x50 << 1 \| 1 = 0xA1` (lectura). |
+| Dirección base del periférico | `0x80450000` | `eeprom_scores.c` (`#define I2C_ADDR`, …) | Inicio de la región de E/S mapeada en memoria (bus Wishbone, 4 KiB, sin caché) donde el SoC ubica el controlador I²C (ver [documento 3](03_integracion_soc_litex.md)). |
+| Dirección esclava I²C | `0x50` (7 bits) | `rtl/perip_i2c.v` (`CTRL_WRITE = 8'hA0`, `CTRL_READ = 8'hA1`) | Dirección de la ST24C04 con `E1 = E2 = 0` y bloque 0. En el bus viaja desplazada un bit a la izquierda junto con el bit R/W: `0x50 << 1 \| 0 = 0xA0` (escritura) y `0x50 << 1 \| 1 = 0xA1` (lectura). |
 | `EEPROM_MAGIC_ADDR` | `0x10` | `eeprom_scores.c` | Dirección del *Magic Byte*. |
 | `EEPROM_MAGIC_VAL` | `0xA7` | `eeprom_scores.c` | Valor que indica "EEPROM ya inicializada". |
 | `EEPROM_DATA_ADDR` | `0x11` | `eeprom_scores.c` | Primera dirección de la tabla de puntajes. |
 
-> La dirección esclava `0x50` **no aparece en el código C**: está fija en el hardware (`perip_i2c.v`). El firmware solo indica *qué byte* de la EEPROM leer o escribir; el RTL se encarga de anteponer el byte de control `0xA0`/`0xA1` en cada transacción.
+> La dirección esclava `0x50` **no aparece en el código C**: está fija en el hardware (`rtl/perip_i2c.v`). El firmware solo indica *qué byte* de la EEPROM leer o escribir; el RTL se encarga de anteponer el byte de control `0xA0`/`0xA1` en cada transacción.
 
 ### 4.1.3 Estructura `HighScore` (12 bytes por registro)
 
@@ -99,9 +110,13 @@ El driver usa un bloque contiguo de **37 bytes** del bloque 0 de la ST24C04: 1 b
 | **`0x11` – `0x1C`** | 12 B | **Registro 0** — 1.er lugar (`nombre` en `0x11`–`0x18`, `score` en `0x19`–`0x1C`). |
 | **`0x1D` – `0x28`** | 12 B | **Registro 1** — 2.º lugar (`nombre` en `0x1D`–`0x24`, `score` en `0x25`–`0x28`). |
 | **`0x29` – `0x34`** | 12 B | **Registro 2** — 3.er lugar (`nombre` en `0x29`–`0x30`, `score` en `0x31`–`0x34`). |
-| `0x35` – `0xFF` | 203 B | Libre para futuras ampliaciones. |
+| `0x35` – `0x3F` | 11 B | Sin uso (separación con la zona de perfiles). |
+| `0x40` – `0x91` | 82 B | Zona del driver `eeprom_perfil` (3 ranuras, firma `0xB8`). Ver sección 4.6. |
+| `0x92` – `0xFF` | 110 B | Libre para futuras ampliaciones. |
 | `0x100` – `0x1FF` | 256 B | Bloque 1: **no accesible** con este driver (las direcciones son de 8 bits y el RTL siempre usa `0xA0`/`0xA1`, es decir, el bloque 0). |
+
 > **Nota:** la tabla de puntajes comienza en `EEPROM_DATA_ADDR = 0x11`, inmediatamente después del Magic Byte, y ocupa `0x11`–`0x34` (3 registros × 12 bytes = 36 bytes). Esta es la distribución implementada y verificada en el firmware.
+
 La dirección de cada byte se calcula como:
 
 ```text
@@ -359,11 +374,11 @@ for (int i = 0; i < MAX_SCORES; i++)
 `main()` hace lo siguiente al arrancar:
 
 1. Habilita las interrupciones del CPU, si el SoC las tiene (`irq_setmask` / `irq_setie`).
-2. Inicializa la consola serie con `uart_init()`, a 57 600 baudios por el puerto Link.
+2. Inicializa la consola serie del SoC con `uart_init()`. En las pruebas se usa `litex_term` a **115 200 baudios** por el puerto Link (ver documento 5).
 3. Llama a `scores_init()`, que en el primer arranque crea la tabla.
 4. Muestra la tabla con `mostrar_tabla()` y entra en un ciclo infinito que lee una tecla con `getchar()`, la repite en pantalla y ejecuta la opción correspondiente.
 
-Salida típica en la terminal serie (minicom):
+Salida típica en la terminal serie (`litex_term`):
 
 ```text
 === TOP 3 MEJORES PUNTAJES ===
@@ -425,11 +440,309 @@ flowchart TD
 
 | Limitación | Consecuencia | Posible mejora |
 | :--- | :--- | :--- |
-| El driver no revisa el bit `ack_error` de `I2C_STATUS`. | Si la EEPROM no responde, la lectura devuelve el último valor recibido y la escritura se pierde sin aviso. | Leer el bit 1 de `I2C_STATUS` tras cada transacción y devolver un código de error. |
+| El driver no revisa el bit `ack_error` de `I2C_STATUS`. | Si la EEPROM no responde, la lectura devuelve el último valor recibido y la escritura se pierde sin aviso. | Leer el bit 1 de `I2C_STATUS` tras cada transacción y devolver un código de error. **Resuelto en `eeprom_perfil`** (sección 4.7.2). |
+| La espera del bit BUSY no tiene límite (`while (...);`). | Si el periférico se bloquea, el programa se congela. | Contar vueltas y abortar. **Resuelto en `eeprom_perfil`** con `esperar_listo()` (sección 4.7.1). |
 | Direcciones de 8 bits (`uint8_t addr`) y byte de control fijo `0xA0`/`0xA1` en el RTL. | Solo se accede al bloque 0 (`0x000`–`0x0FF`). | Usar el bit A8 en el byte de control (`0xA2`/`0xA3`) para llegar al bloque 1. |
-| `guardar_tabla()` reescribe los 36 bytes aunque solo cambie un registro. | Cada guardado tarda unos 0.4 s (37 escrituras de ≈ 10.6 ms) y desgaste innecesariamente las celdas. | Escribir solo los registros que cambiaron, o usar el modo *multibyte write* del chip. |
+| `guardar_tabla()` reescribe los 36 bytes aunque solo cambie un registro. | Cada guardado tarda unos 0.4 s (37 escrituras de ≈ 10.6 ms) y desgasta innecesariamente las celdas. | Escribir solo los registros que cambiaron, o usar el modo *multibyte write* del chip. |
 | `scores_cargar_top()` vuelve a leer el *Magic Byte* en cada llamada. | Una lectura extra (≈ 0.8 ms) por consulta. | Guardar en RAM un indicador de "ya inicializado". |
 | En `registrar_manual()`, si el nombre tiene 7 letras la captura termina sola, sin esperar Enter. | El Enter que el usuario pulsa después lo consume la lectura del puntaje, que termina de inmediato con `0`. El puntaje se registra como 0 y no entra al Top 3. | Descartar el Enter pendiente tras el nombre, o exigir siempre Enter para terminarlo. |
+
+---
+
+## 4.5 Driver de Perfiles de Jugador: Arquitectura y Estructuras (`eeprom_perfil.h`)
+
+El driver `eeprom_scores` fue la **primera versión** (Top 3 de puntajes). Para el juego **Pong** se desarrolló un segundo driver, **`eeprom_perfil`**, que guarda **perfiles de jugador en 3 ranuras independientes** (como las "partidas guardadas" de una consola). Los dos drivers usan el mismo periférico I²C y los mismos 4 registros MMIO, pero trabajan en **zonas distintas de la EEPROM**, así que no se pisan.
+
+Archivos (carpeta [`firmware/Juego/`](firmware/Juego/)):
+
+| Archivo | Rol |
+| :--- | :--- |
+| [`eeprom_perfil.h`](firmware/Juego/eeprom_perfil.h) | Constantes, estructura `PerfilJugador` y prototipos de la API (5 funciones que devuelven `bool`). |
+| [`eeprom_perfil.c`](firmware/Juego/eeprom_perfil.c) | Primitivas I²C con *timeout* y verificación de `ack_error`, y la lógica de las ranuras. |
+| [`main_perfiljuego.c`](firmware/Juego/main_perfiljuego.c) | Menú interactivo por UART para validar las 3 ranuras (opciones `1` a `5`). |
+
+En el repositorio principal del SoC (`FPGBC_digital_UN`) este mismo driver se compila desde `firmware/test/eeprom_perfil/`, y el juego lo usa desde `firmware/FPGBC_juego/`.
+
+### 4.5.1 Constantes del sistema
+
+| Constante | Valor | Dónde se define | Significado |
+| :--- | :--- | :--- | :--- |
+| `MAX_NAME_LEN` | `12` | `eeprom_perfil.h` | Máximo de caracteres del nombre. El arreglo reserva `12 + 1 = 13` bytes por el `'\0'`. |
+| `MAX_PERFIL_SLOTS` | `3` | `eeprom_perfil.h` | Número de ranuras de guardado (índices `0`, `1` y `2`). |
+| `EEPROM_I2C_BASE` | `0x80450000` | `eeprom_perfil.c` | Base de los registros MMIO. Está dentro de `#ifndef`, así que se puede cambiar al compilar (`-DEEPROM_I2C_BASE=...`) sin tocar el código. Los registros se calculan como `EEPROM_I2C_BASE + 0x00/0x04/0x08/0x0C`. |
+| `EEPROM_BASE_ADDR` | `0x40` | `eeprom_perfil.c` | Dirección de la EEPROM donde empieza la ranura 0. |
+| `EEPROM_SLOT_STRIDE` | `0x20` (32) | `eeprom_perfil.c` | Separación entre ranuras: cada ranura empieza 32 bytes después de la anterior. |
+| `EEPROM_MAGIC_VAL` | `0xB8` | `eeprom_perfil.c` | Firma de ranura válida. Es distinta de la de puntajes (`0xA7`) para que un driver nunca confunda los datos del otro. |
+| `I2C_TIMEOUT_LOOPS` | `2 000 000` | `eeprom_perfil.c` | Máximo de vueltas de espera del bit BUSY antes de declarar error (ver 4.7.1). |
+
+### 4.5.2 Estructura `PerfilJugador` (17 bytes por ranura)
+
+```c
+#define MAX_NAME_LEN     12
+#define MAX_PERFIL_SLOTS 3
+
+typedef struct __attribute__((packed)) {
+    char     nombre[MAX_NAME_LEN + 1]; // 12 caracteres + '\0' (13 bytes)
+    uint32_t victorias;                // Contador de partidas ganadas (4 bytes)
+} PerfilJugador;                       // total: 17 bytes
+```
+
+| Offset dentro del perfil | Campo | Tamaño | Contenido |
+| :---: | :--- | :---: | :--- |
+| `+0` … `+12` | `nombre` | 13 bytes | Nombre en ASCII, relleno con `0x00` y terminado en `'\0'`. |
+| `+13` … `+16` | `victorias` | 4 bytes | Partidas ganadas (`uint32_t`, **little-endian**). |
+
+Igual que en `HighScore`, el atributo `packed` garantiza que no haya bytes de relleno, de modo que la estructura en RAM y en la EEPROM ocupan exactamente lo mismo (**17 bytes**) y se pueden copiar byte a byte.
+
+---
+
+## 4.6 Mapa de Memoria de las 3 Ranuras (`0x40` – `0x91`)
+
+### 4.6.1 Cálculo de direcciones
+
+Cada ranura tiene su **propia firma** seguida de sus 17 bytes de datos. Las direcciones se calculan con dos funciones privadas:
+
+```c
+static uint8_t slot_magic_addr(uint8_t slot) {   // firma de la ranura
+    return (uint8_t)(EEPROM_BASE_ADDR + (slot * EEPROM_SLOT_STRIDE));   // 0x40 + slot × 0x20
+}
+
+static uint8_t slot_data_addr(uint8_t slot) {    // datos de la ranura
+    return (uint8_t)(slot_magic_addr(slot) + 1); // justo después de la firma
+}
+```
+
+| Ranura (menú / índice) | Firma (`0xB8`) | `nombre` (13 B) | `victorias` (4 B) | Rango ocupado | Bytes sin uso hasta la siguiente ranura |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| **1** / `0` | `0x40` | `0x41` – `0x4D` | `0x4E` – `0x51` | `0x40` – `0x51` | `0x52` – `0x5F` (14 B) |
+| **2** / `1` | `0x60` | `0x61` – `0x6D` | `0x6E` – `0x71` | `0x60` – `0x71` | `0x72` – `0x7F` (14 B) |
+| **3** / `2` | `0x80` | `0x81` – `0x8D` | `0x8E` – `0x91` | `0x80` – `0x91` | — |
+
+El *stride* de 32 bytes (`0x20`) deja espacio libre al final de cada ranura. Si en el futuro se agregan campos a `PerfilJugador` (por ejemplo, un récord de puntos), caben hasta 31 bytes de datos sin mover las ranuras.
+
+### 4.6.2 Mapa completo de la EEPROM (bloque 0)
+
+Con los dos drivers, la EEPROM queda **particionada sin colisiones**:
+
+| Dirección | Contenido | Driver | Firma |
+| :---: | :--- | :--- | :---: |
+| `0x00` – `0x0F` | Sin uso | — | — |
+| `0x10` | Firma de la tabla de puntajes | `eeprom_scores` | `0xA7` |
+| `0x11` – `0x34` | Top 3 de puntajes (3 × 12 bytes) | `eeprom_scores` | — |
+| `0x35` – `0x3F` | Sin uso (separación entre zonas) | — | — |
+| `0x40` – `0x51` | **Ranura 1** (firma + 17 bytes) | `eeprom_perfil` | `0xB8` |
+| `0x60` – `0x71` | **Ranura 2** | `eeprom_perfil` | `0xB8` |
+| `0x80` – `0x91` | **Ranura 3** | `eeprom_perfil` | `0xB8` |
+| `0x92` – `0xFF` | Libre | — | — |
+| `0x100` – `0x1FF` | Bloque 1: no accesible (el RTL usa siempre `0xA0`/`0xA1`) | — | — |
+
+### 4.6.3 Ejemplo del contenido de una ranura
+
+Ranura 1 con el jugador `JUAN` y `5` victorias (`5 = 0x00000005`, en little-endian `05 00 00 00`):
+
+```text
+Dir.  : contenido
+0x40  : B8                                          ← firma de la ranura 1
+0x41  : 4A 55 41 4E 00 00 00 00 00 00 00 00 00      ← nombre "JUAN" + relleno (13 bytes)
+0x4E  : 05 00 00 00                                 ← victorias = 5
+```
+
+### 4.6.4 Ventaja de una firma por ranura
+
+Como **cada ranura tiene su propia firma**, las tres son independientes:
+- Resetear o reescribir una ranura **no toca** las otras dos.
+- Si la energía se corta mientras se guarda la ranura 2, solo esa ranura puede quedar incompleta; las ranuras 1 y 3 siguen válidas.
+- Al igual que en `guardar_tabla()`, la firma se escribe **al final** del guardado (ver 4.7.3).
+
+---
+
+## 4.7 Primitivas I²C con *Timeout* y Lógica de las Ranuras (`eeprom_perfil.c`)
+
+### 4.7.1 Espera con límite: `esperar_listo()`
+
+```c
+static bool esperar_listo(void) {
+    uint32_t timeout = I2C_TIMEOUT_LOOPS;          // 2 000 000 vueltas como máximo
+    while (I2C_STATUS & 0x01) {                    // mientras BUSY = 1...
+        if (--timeout == 0) return false;          // ...si se acaban las vueltas: error
+    }
+    return true;                                   // BUSY = 0: listo
+}
+```
+
+En `eeprom_scores` la espera es `while (I2C_STATUS & 0x01);`: si el periférico se quedara "colgado" con BUSY = 1 (por ejemplo, un problema en el bus o en el *bitstream*), **el programa se congelaría para siempre**. Aquí cada vuelta descuenta un contador. Si llega a cero, la función devuelve `false` y el programa puede **reportar el error y seguir funcionando**. Las 2 000 000 vueltas dan un margen muy superior a los ≈ 10.6 ms que dura una escritura normal, así que el *timeout* solo salta ante una falla real.
+
+### 4.7.2 Escritura y lectura de un byte con verificación de errores
+
+```c
+static bool eeprom_write_byte(uint8_t addr, uint8_t data) {
+    if (!esperar_listo()) return false;            // (1) bus libre (o error)
+    I2C_ADDR = addr;
+    I2C_DATA = data;
+    I2C_CTRL = 0x01;                               // (2) START de escritura
+    if (!esperar_listo()) return false;            // (3) fin de trama + t_WR (o error)
+    if (I2C_STATUS & 0x02) return false;           // (4) ¿la EEPROM no respondió ACK?
+    return true;
+}
+
+static bool eeprom_read_byte(uint8_t addr, uint8_t *out_data) {
+    if (!esperar_listo()) return false;
+    I2C_ADDR = addr;
+    I2C_CTRL = 0x02;                               // START de lectura
+    if (!esperar_listo()) return false;
+    if (I2C_STATUS & 0x02) return false;           // ¿NACK?
+    *out_data = (uint8_t)(I2C_DATA & 0xFF);        // el dato se entrega por puntero
+    return true;
+}
+```
+
+Las transacciones I²C son **las mismas** que en `eeprom_scores` (ver 4.3.2 y 4.3.3); el hardware no cambió. Las diferencias están en el manejo de errores:
+
+| Aspecto | `eeprom_scores` | `eeprom_perfil` |
+| :--- | :--- | :--- |
+| Espera de BUSY | Infinita (`while (...);`) | Con *timeout* (`esperar_listo()`) |
+| Bit `ack_error` (bit 1 de `I2C_STATUS`) | No se revisa | Se revisa después de cada transacción |
+| Valor de retorno de la escritura | `void` | `bool` (`true` = OK, `false` = error) |
+| Lectura | Devuelve el byte (`uint8_t`) | Devuelve `bool` y entrega el byte por el puntero `out_data` |
+
+**¿Por qué la lectura entrega el dato por puntero?** Porque el valor de retorno se usa para el código de error. Si la función devolviera el byte, no habría forma de distinguir "leí un `0xFF`" de "la EEPROM no respondió". Con el puntero, el `bool` dice si la operación funcionó y `*out_data` trae el dato.
+
+### 4.7.3 Guardar una ranura: `guardar_perfil_raw()`
+
+```c
+static bool guardar_perfil_raw(uint8_t slot, const PerfilJugador *p) {
+    if (slot >= MAX_PERFIL_SLOTS) return false;             // ranura inválida
+    uint8_t data_addr = slot_data_addr(slot);
+    const uint8_t *bytes = (const uint8_t *)p;              // perfil visto como 17 bytes
+    for (uint8_t i = 0; i < sizeof(PerfilJugador); i++) {
+        if (!eeprom_write_byte((uint8_t)(data_addr + i), bytes[i])) {
+            return false;                                   // se detiene al primer error
+        }
+    }
+    return eeprom_write_byte(slot_magic_addr(slot), EEPROM_MAGIC_VAL);  // firma al final
+}
+```
+
+Es la versión por ranura de `guardar_tabla()` (ver 4.3.5): recorre el perfil como bytes sueltos, escribe los 17 bytes y **al final** la firma `0xB8`. Si alguna escritura falla, se detiene y **no escribe la firma**, así que una ranura a medio guardar nunca queda marcada como válida.
+
+Guardar una ranura son 18 escrituras × ≈ 10.6 ms ≈ **0.19 s**, la mitad de lo que tarda `guardar_tabla()` porque solo se escribe la ranura afectada.
+
+### 4.7.4 Verificar una ranura: `init_slot()`
+
+```c
+static bool init_slot(uint8_t slot) {
+    uint8_t magic = 0;
+    if (!eeprom_read_byte(slot_magic_addr(slot), &magic)) {
+        return false;                       // la EEPROM no respondió: NO se borra nada
+    }
+    if (magic != EEPROM_MAGIC_VAL) {
+        return perfil_reset(slot);          // sin firma 0xB8: crear ranura vacía
+    }
+    return true;                            // firma correcta: ranura válida
+}
+```
+
+Es el equivalente de `scores_init()`, pero **para una sola ranura** y con una mejora importante: si la lectura de la firma **falla**, devuelve `false` **sin resetear**. En `eeprom_scores`, una EEPROM que no responde se lee como `0xFF` y provoca un `scores_reset()` que podría borrar los puntajes. Aquí ese caso se reporta como error y los datos quedan intactos.
+
+```mermaid
+flowchart TD
+    A([init_slot]) --> B["eeprom_read_byte(firma de la ranura)"]
+    B --> C{"¿La lectura funcionó?"}
+    C -- No --> E([return false:<br/>error, no se borra nada])
+    C -- Sí --> D{"¿firma == 0xB8?"}
+    D -- Sí --> OK([return true:<br/>ranura válida])
+    D -- No --> R["perfil_reset(slot):<br/>'---', 0 victorias + firma 0xB8"]
+    R --> F([return resultado del reset])
+```
+
+---
+
+## 4.8 Referencia de la API de Perfiles y Aplicación (`main_perfiljuego.c`)
+
+### 4.8.1 Funciones de `eeprom_perfil.h`
+
+Todas devuelven `bool`: **`true`** si la operación terminó bien y **`false`** si hubo un error (ranura fuera de rango, puntero nulo, *timeout* o NACK de la EEPROM).
+
+| Función | Recibe | Qué hace | Devuelve |
+| :--- | :--- | :--- | :--- |
+| `bool perfil_init(void)` | Nada | Recorre las 3 ranuras con `init_slot()`: las que no tengan la firma `0xB8` se crean con `"---"` y 0 victorias. Se detiene en la primera ranura que falle. | `true` si las 3 ranuras quedaron válidas. |
+| `bool perfil_reset(uint8_t slot)` | `slot`: `0`, `1` o `2` | Deja esa ranura en `"---"` con `0` victorias y escribe su firma. No toca las otras ranuras. | `true` si se guardó. `false` si `slot ≥ 3` o falló la EEPROM. |
+| `bool perfil_cargar(uint8_t slot, PerfilJugador *p)` | `slot` y un puntero a un `PerfilJugador` reservado por quien llama | Verifica la ranura (`init_slot`), lee sus 17 bytes en `*p` y fuerza `nombre[12] = '\0'`. | `true` y el perfil en `*p`. `false` si `slot ≥ 3`, `p == NULL` o falló la lectura. |
+| `bool perfil_guardar_nombre(uint8_t slot, const char *nombre, bool reiniciar_victorias)` | `slot`, un texto terminado en `'\0'` (se usan máximo 12 caracteres) y una bandera | Carga el perfil (si no se puede, parte de una estructura en ceros), reemplaza el nombre, pone las victorias en 0 si `reiniciar_victorias` es `true` y guarda la ranura. | `true` si se guardó. |
+| `bool perfil_sumar_victoria(uint8_t slot)` | `slot` | Carga el perfil, suma 1 a `victorias` y guarda la ranura. | `true` si se guardó. `false` si no se pudo cargar o guardar. |
+
+**Ejemplo de uso desde el juego:**
+
+```c
+#include "eeprom_perfil.h"
+
+if (!perfil_init())
+    printf("Error: EEPROM no responde\n");
+
+perfil_guardar_nombre(0, "JUAN", true);     // ranura 1: nuevo jugador, 0 victorias
+perfil_sumar_victoria(0);                   // JUAN ganó una partida
+
+PerfilJugador p;
+if (perfil_cargar(0, &p))
+    printf("%s tiene %lu victorias\n", p.nombre, (unsigned long)p.victorias);
+```
+
+### 4.8.2 Aplicación de validación (`main_perfiljuego.c`)
+
+Al arrancar, `main()` habilita las interrupciones del CPU, inicializa la UART y llama a `perfil_init()`. Si funciona, imprime `[INIT] 3 Ranuras listas en 0x40..0x91 (Magic 0xB8).` y muestra las ranuras; si falla, imprime `[ERROR] No se pudo inicializar la EEPROM.`. Luego entra en un menú que trabaja sobre una **ranura activa** (al inicio, la ranura 1):
+
+```text
+=== RANURAS DE GUARDADO (EEPROM ST24C04) ===
+  [Ranura 1] Usuario: JUAN         | Victorias: 5
+  [Ranura 2] Usuario: ---          | Victorias: 0
+  [Ranura 3] Usuario: ---          | Victorias: 0
+============================================
+
+[Ranura activa: 1] Menu:
+  1. Ver las 3 ranuras guardadas
+  2. Cambiar ranura activa (1-3)
+  3. Registrar nuevo usuario en ranura activa
+  4. Sumar +1 victoria en ranura activa
+  5. Resetear ranura activa
+>
+```
+
+| Opción | Acción | Función del driver |
+| :---: | :--- | :--- |
+| **`1`** | Muestra las 3 ranuras. Si una no se puede leer, imprime `[ERROR I2C]` en esa línea. | `perfil_cargar()` × 3 |
+| **`2`** | Pide una ranura (`1`, `2` o `3`) y la deja como activa. Otra tecla imprime `Ranura invalida.` | — (`pedir_ranura()`) |
+| **`3`** | Pide un nombre (máximo 12 caracteres) y lo guarda en la ranura activa con las victorias en 0. | `perfil_guardar_nombre(slot, nombre, true)` |
+| **`4`** | Suma una victoria a la ranura activa. | `perfil_sumar_victoria()` |
+| **`5`** | Deja la ranura activa en `"---"` con 0 victorias. | `perfil_reset()` |
+| Otra | Imprime `Opcion no valida.` | — |
+
+Cada operación imprime `[OK] ...` o `[ERROR] ...` según el `bool` que devuelve el driver.
+
+**Captura del nombre (`leer_linea()`):** acepta caracteres imprimibles (ASCII 32 a 126) **sin convertirlos a mayúsculas** (a diferencia de `main.c`), permite borrar con retroceso, ignora Enter si todavía no hay ningún carácter y termina con Enter o al llegar a 12 caracteres.
+
+**Ranuras en el menú y en el código:** el usuario ve las ranuras como `1`, `2` y `3`, pero el driver usa los índices `0`, `1` y `2`. `pedir_ranura()` hace la conversión con `c - '1'`, y al imprimir se usa `slot + 1`.
+
+---
+
+## 4.9 Comparación entre los Dos Drivers
+
+| Característica | `eeprom_scores` (v1) | `eeprom_perfil` (juego) |
+| :--- | :--- | :--- |
+| Propósito | Tabla Top 3 de puntajes | 3 ranuras de perfil de jugador |
+| Ubicación | [`firmware/`](firmware/) | [`firmware/Juego/`](firmware/Juego/) |
+| Estructura | `HighScore`: nombre 7 + `'\0'` + `score` = **12 bytes** | `PerfilJugador`: nombre 12 + `'\0'` + `victorias` = **17 bytes** |
+| Zona de la EEPROM | `0x10` – `0x34` | `0x40` – `0x91` |
+| Firma | Una para toda la tabla: `0xA7` en `0x10` | Una por ranura: `0xB8` en `0x40`, `0x60` y `0x80` |
+| Organización | Tabla ordenada (inserción en el Top 3) | Ranuras independientes (sin orden) |
+| Espera del bit BUSY | Infinita | Con *timeout* |
+| Revisión de `ack_error` | No | Sí |
+| Retorno de la API | `void` | `bool` |
+| Si la EEPROM no responde al iniciar | Lee `0xFF` y resetea la tabla (puede borrar datos) | Devuelve `false` sin borrar nada |
+| Tiempo de un guardado | ≈ 0.4 s (37 escrituras) | ≈ 0.19 s (18 escrituras) |
+| Base MMIO configurable | No (dirección fija) | Sí (`EEPROM_I2C_BASE`) |
+
+**Nota de compatibilidad:** los dos encabezados definen `MAX_NAME_LEN` con valores distintos (`7` en `eeprom_scores.h` y `12` en `eeprom_perfil.h`). Por eso **no deben incluirse en el mismo archivo `.c`**: el compilador avisaría que la macro se redefine, y una de las dos estructuras quedaría con un tamaño equivocado. Cada aplicación usa un solo driver (`main.c` usa `eeprom_scores`, `main_perfiljuego.c` y el juego usan `eeprom_perfil`).
+
 ---
 
 **Siguiente documento:** [5. Compilación, Despliegue y Pruebas Experimentales](05_compilacion_despliegue_y_pruebas.md)
