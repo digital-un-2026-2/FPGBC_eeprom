@@ -1,3 +1,9 @@
+Integrantes:
+- Juliana Zúñiga Cruz
+- Diego Carvajal
+- Juan Fernando Muelas
+- David Martinez
+
 # Subsistema de Almacenamiento No Volátil — EEPROM ST24C04 (I²C)
 
 Implementación del controlador maestro **I²C** integrado al SoC LiteX y de los drivers en C para la persistencia de datos sobre la memoria no volátil EEPROM **ST24C04** (512 bytes), soportando tanto el registro histórico de puntajes (Top 3) como la gestión de perfiles de jugador en **3 ranuras de guardado** para el juego Pong.
